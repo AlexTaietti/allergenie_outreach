@@ -1,0 +1,12 @@
+# Copy to config/smtp.txt (gitignored) and fill in.
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+# tls = STARTTLS on port 587 (most common), ssl = SSL/TLS on port 465
+SMTP_SECURITY=tls
+SMTP_USER=you@example.com
+SMTP_PASS=yourpassword
+FROM_NAME=Your Name
+FROM_EMAIL=you@example.com
+SUBJECT=Your subject line
+# Address for the List-Unsubscribe header (defaults to FROM_EMAIL)
+UNSUBSCRIBE_EMAIL=

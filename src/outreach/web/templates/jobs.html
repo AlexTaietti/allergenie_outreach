@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "_macros.html" import job_form, status_pill with context %}
+{% block title %}Jobs{% endblock %}
+{% block content %}
+<h1>Jobs</h1>
+<p class="muted">Each job runs the same <code>outreach</code> command you'd run in a terminal, in the background.
+Stopping one is like pressing Ctrl+C: it saves its progress and exits, and the next run carries on.</p>
+
+<section class="card">
+  <h2>Recent</h2>
+  <table class="compact">
+    <thead><tr><th>#</th><th>Job</th><th>Command</th><th>Status</th><th>Started (UTC)</th><th>Finished</th></tr></thead>
+    <tbody>
+    {% for j in jobs %}
+      <tr><td><a href="{{ url_for('job', job_id=j.id) }}">#{{ j.id }}</a></td>
+          <td>{{ kinds[j.kind].title if j.kind in kinds else j.kind }}</td>
+          <td><code>outreach {{ (j.argv|fromjson)|join(' ') }}</code></td>
+          <td>{{ status_pill(j.status) }}</td><td class="muted">{{ j.started_at }}</td><td class="muted">{{ j.finished_at or '' }}</td></tr>
+    {% else %}<tr><td colspan="6" class="muted">No jobs yet.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<div class="grid three">
+  {% for key in ['foodyas', 'websites', 'facebook', 'verify'] %}
+    <section class="card" id="{{ key }}">{{ job_form(kinds[key]) }}</section>
+  {% endfor %}
+  <section class="card"><h3>Send email</h3><p class="muted">Sending lives on the <a href="{{ url_for('outreach') }}">Outreach</a> page.</p></section>
+</div>
+<datalist id="city-list"></datalist>
+{% endblock %}

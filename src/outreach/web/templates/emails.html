@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pager, status_pill, email_actions with context %}
+{% block title %}Emails{% endblock %}
+{% block content %}
+<h1>Email addresses</h1>
+<p class="muted">One row per unique address. Addresses shared by many restaurants are usually junk
+(platform or privacy addresses picked up by a crawler). <b>Junk</b> removes the address from
+every restaurant and suppresses it so it is never emailed.</p>
+<form class="filters" method="get">
+  <input type="search" name="q" value="{{ q }}" placeholder="Address contains…">
+  <select name="status">
+    {% for v, l in [('', 'Any status'), ('pending', 'Not emailed yet'), ('sent', 'Emailed'), ('failed', 'Send failed'),
+                    ('suppressed', 'Suppressed'), ('malformed', 'Malformed (never sent)'), ('valid', 'Verified valid'), ('catch_all', 'Catch-all'),
+                    ('invalid', 'Invalid'), ('no_mx', 'No MX'), ('error', 'Verify error')] %}
+      <option value="{{ v }}" {{ 'selected' if status == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <label class="check"><input type="checkbox" name="shared" value="1" {{ 'checked' if shared == '1' }}> Shared by 2+ restaurants</label>
+  <select name="sort">
+    {% for v, l in [('count', 'Sort: most restaurants'), ('email', 'Sort: address'), ('sent', 'Sort: recently sent')] %}
+      <option value="{{ v }}" {{ 'selected' if sort == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <button type="submit" class="primary">Filter</button>
+  <a href="{{ url_for('emails') }}" class="button">Reset</a>
+</form>
+{{ pager(page, pages, total) }}
+<div class="table-wrap">
+<table class="data">
+  <thead><tr><th>Address</th><th class="num">Restaurants</th><th>Source</th><th>Status</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for e in rows %}
+    <tr>
+      <td><b>{{ e.email }}</b></td>
+      <td class="num">
+        {% if e.restaurants == 1 %}<a href="{{ url_for('restaurant', pk=e.first_id) }}">{{ e.name|truncate(32) }}</a>
+        {% else %}<a href="{{ url_for('restaurants', q=e.email, stage='all') }}" class="{{ 'warn-text' if e.restaurants > 2 }}">{{ e.restaurants }} restaurants</a>{% endif %}
+      </td>
+      <td class="muted">{{ e.sources }}</td>
+      <td>{{ status_pill(e.send_status) }}{{ status_pill(e.verification) }}
+          {% if e.suppressed %}<span class="pill bad">suppressed</span>{% endif %}
+          {% if e.dnc %}<span class="pill bad">do not contact</span>{% endif %}
+          {% if e.send_status == 'sent' %}<span class="muted small">{{ e.sent_at|when }}</span>{% endif %}</td>
+      <td>{{ email_actions(e.email, e.suppressed, request.full_path) }}</td>
+    </tr>
+  {% else %}<tr><td colspan="5" class="muted">No addresses match.</td></tr>{% endfor %}
+  </tbody>
+</table>
+</div>
+{{ pager(page, pages, total) }}
+{% endblock %}

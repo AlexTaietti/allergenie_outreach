@@ -1,0 +1,137 @@
+"""Check addresses via MX lookup + SMTP RCPT TO handshake. Sends no email.
+
+Each address is tagged:
+  valid      server accepted RCPT TO
+  invalid    server rejected it (mailbox doesn't exist)
+  catch_all  server also accepts a random address, so we can't tell
+  no_mx      domain has no MX records
+  error      connection/timeout/temporary failure (retry with --retry-errors)
+
+`invalid` and `no_mx` addresses are skipped by the sender by default.
+
+Outbound port 25 is blocked on many home ISPs, which makes everything come
+back as `error`. Run from a server if that happens.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import smtplib
+import socket
+import sqlite3
+import string
+import time
+
+from outreach import db
+
+log = logging.getLogger("outreach.verify")
+
+SMTP_TIMEOUT = 10
+HELO_DOMAIN = "verify.local"
+DEFAULT_DELAY = 1.0
+STATUSES = ("valid", "invalid", "catch_all", "no_mx", "error")
+
+_mx_cache: dict[str, list[str]] = {}
+
+
+def get_mx_hosts(domain: str) -> list[str]:
+    """MX hosts for a domain, sorted by priority. Cached."""
+    import dns.exception
+    import dns.resolver
+
+    if domain in _mx_cache:
+        return _mx_cache[domain]
+    try:
+        answers = dns.resolver.resolve(domain, "MX")
+        result = [str(r.exchange).rstrip(".") for r in sorted(answers, key=lambda r: r.preference)]
+    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN,
+            dns.resolver.NoNameservers, dns.exception.Timeout):
+        result = []
+    _mx_cache[domain] = result
+    return result
+
+
+def verify_email(email: str) -> tuple[str, str]:
+    """Return (status, detail) for one address."""
+    domain = email.split("@", 1)[1]
+    mx_hosts = get_mx_hosts(domain)
+    if not mx_hosts:
+        return "no_mx", f"No MX records for {domain}"
+
+    for mx in mx_hosts[:2]:  # top 2 MX servers
+        try:
+            smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT)
+            smtp.connect(mx, 25)
+            smtp.ehlo(HELO_DOMAIN)
+            smtp.mail(f"verify@{HELO_DOMAIN}")
+            code, msg = smtp.rcpt(email)
+            msg = msg.decode(errors="replace")
+            fake = "".join(random.choices(string.ascii_lowercase, k=12)) + f"@{domain}"
+            fake_code, _ = smtp.rcpt(fake)
+            smtp.quit()
+
+            if code == 250:
+                if fake_code == 250:
+                    return "catch_all", f"Server accepts all addresses ({mx})"
+                return "valid", f"Accepted by {mx}"
+            if 400 <= code < 500:
+                return "error", f"Temporary rejection {code}: {msg}"
+            return "invalid", f"Rejected {code}: {msg}"
+        except smtplib.SMTPServerDisconnected:
+            return "error", f"Server {mx} disconnected"
+        except (socket.timeout, socket.gaierror, ConnectionRefusedError, OSError):
+            continue  # try next MX
+        except Exception as exc:
+            return "error", f"{type(exc).__name__}: {exc}"
+    return "error", f"Could not connect to any MX for {domain}"
+
+
+def select_targets(conn: sqlite3.Connection, retry_errors: bool = False,
+                   limit: int | None = None) -> list[str]:
+    done = ("SELECT email FROM email_verifications WHERE status != 'error'" if retry_errors
+            else "SELECT email FROM email_verifications")
+    sql = (f"SELECT email FROM restaurants WHERE email != '' AND email NOT IN ({done}) "
+           "GROUP BY email ORDER BY MIN(id)")
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    return [r[0] for r in conn.execute(sql)]
+
+
+def status_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    return {r[0]: r[1] for r in conn.execute(
+        "SELECT status, COUNT(*) FROM email_verifications GROUP BY status")}
+
+
+def run(conn: sqlite3.Connection, *, limit: int | None = None, retry_errors: bool = False) -> dict:
+    emails = select_targets(conn, retry_errors=retry_errors, limit=limit)
+    log.info("=" * 60)
+    log.info("  Email Verifier")
+    log.info(f"  To verify : {len(emails)} addresses")
+    log.info(f"  Already   : {sum(status_counts(conn).values())} verified")
+    log.info("=" * 60)
+    if not emails:
+        log.info("Nothing to verify.")
+        return {}
+
+    counts: dict[str, int] = {}
+    marks = {"valid": "✓", "invalid": "✗", "no_mx": "✗", "catch_all": "~", "error": "?"}
+    try:
+        for i, em in enumerate(emails, 1):
+            log.info(f"[{i}/{len(emails)}] {em}")
+            status, detail = verify_email(em)
+            with db.transaction(conn):
+                db.record_verification(conn, em, status, detail)
+            counts[status] = counts.get(status, 0) + 1
+            log.info(f"  {marks[status]} {detail}")
+            if i < len(emails):
+                time.sleep(DEFAULT_DELAY + random.uniform(0, 0.5))
+    except KeyboardInterrupt:
+        log.warning("\n⚠  Interrupted — results so far are saved.")
+
+    log.info("=" * 60)
+    for s in STATUSES:
+        if s in counts:
+            log.info(f"  {s:10s}: {counts[s]}")
+    log.info("=" * 60)
+    return counts

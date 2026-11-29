@@ -1,15 +1,25 @@
 venv
+.venv
 .DS_Store
 .idea
 *.log
+__pycache__
+*.egg-info
+.pytest_cache
 
-# Data files (generated/cached)
+# Database and runtime files
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/logs/
+data/.flask_secret
+data/restaurants_export.csv
+
+# Legacy pipeline files (imported with `outreach import-legacy`)
 data/foodyas_uk_restaurants.csv
 data/foodyas_progress.json
 data/foodyas_web_attempts.json
 
-# Cache
-__pycache__
-
 # Credentials
+config/smtp.txt
 email/config.txt

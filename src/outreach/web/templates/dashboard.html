@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_pill with context %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Pipeline</h1>
+<section class="funnel">
+  <a class="stat" href="{{ url_for('restaurants', stage='all') }}"><b>{{ stats.listings|num }}</b><span>listings discovered</span></a>
+  <a class="stat" href="{{ url_for('restaurants') }}"><b>{{ stats.scraped|num }}</b><span>detail pages scraped</span><small>{{ stats.cities|num }} cities</small></a>
+  <a class="stat" href="{{ url_for('restaurants', email='none_with_website') }}"><b>{{ stats.with_website|num }}</b><span>have a website</span><small>{{ stats.websites_crawled|num }} crawled</small></a>
+  <a class="stat" href="{{ url_for('restaurants', email='has') }}"><b>{{ stats.with_email|num }}</b><span>have an email</span><small>{{ stats.unique_emails|num }} unique</small></a>
+  <a class="stat accent" href="{{ url_for('emails', status='pending') }}"><b>{{ stats.pending|num }}</b><span>ready to send</span></a>
+  <a class="stat good" href="{{ url_for('emails', status='sent', sort='sent') }}"><b>{{ stats.sent|num }}</b><span>emailed</span>{% if stats.failed %}<small class="bad">{{ stats.failed|num }} failed</small>{% endif %}</a>
+</section>
+
+<div class="grid two">
+  <section class="card">
+    <h2>Where emails came from</h2>
+    {% set total = stats.email_sources.values()|sum %}
+    {% for source, n in stats.email_sources.items() %}
+      <div class="bar-row">
+        <a href="{{ url_for('restaurants', source=source if source != 'unknown' else '', email='has') }}">{{ source }}</a>
+        <div class="bar"><i style="width: {{ (100 * n / total)|round(1) if total else 0 }}%"></i></div>
+        <span>{{ n|num }}</span>
+      </div>
+    {% else %}<p class="muted">No emails yet.</p>{% endfor %}
+    <h2>Verification</h2>
+    {% for status, n in stats.verification.items() %}
+      <a href="{{ url_for('emails', status=status) }}">{{ status_pill(status) }} {{ n|num }}</a>
+    {% else %}<p class="muted">Nothing verified yet. <a href="{{ url_for('jobs') }}#verify">Run the verifier</a>.</p>{% endfor %}
+    {% if stats.suppressed %}<p><a href="{{ url_for('emails', status='suppressed') }}">{{ stats.suppressed|num }} suppressed</a></p>{% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Top cities</h2>
+    <table class="compact">
+      <thead><tr><th>City</th><th class="num">Restaurants</th><th class="num">Email</th><th class="num">Sent</th></tr></thead>
+      <tbody>
+      {% for c in cities %}
+        <tr>
+          <td><a href="{{ url_for('restaurants', city=c.city) }}">{{ c.city }}</a></td>
+          <td class="num">{{ c.restaurants|num }}</td>
+          <td class="num"><a href="{{ url_for('restaurants', city=c.city, email='has') }}">{{ c.with_email|num }}</a></td>
+          <td class="num">{{ c.sent|num }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+
+<section class="card">
+  <h2>Recent jobs <a class="small-link" href="{{ url_for('jobs') }}">all jobs →</a></h2>
+  {% if jobs %}
+    <table class="compact">
+      {% for j in jobs %}
+        <tr><td><a href="{{ url_for('job', job_id=j.id) }}">#{{ j.id }}</a></td><td>{{ j.kind }}</td>
+            <td>{{ status_pill(j.status) }}</td><td class="muted">{{ j.started_at }} UTC</td></tr>
+      {% endfor %}
+    </table>
+  {% else %}<p class="muted">No jobs started from the web UI yet.</p>{% endif %}
+</section>
+{% endblock %}

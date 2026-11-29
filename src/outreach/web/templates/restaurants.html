@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pager, status_pill with context %}
+{% block title %}Restaurants{% endblock %}
+{% block content %}
+<h1>Restaurants</h1>
+<form class="filters" method="get">
+  <input type="search" name="q" value="{{ filters.q }}" placeholder="Search name, email, website, phone, address, FB id" autofocus>
+  <input name="city" value="{{ filters.city }}" placeholder="City" list="city-list" data-cities>
+  <select name="stage" title="Stage">
+    {% for v, l in [('scraped', 'Scraped'), ('stub', 'Not scraped yet'), ('all', 'All listings')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.stage == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="email" title="Email">
+    {% for v, l in [('', 'Any email'), ('has', 'Has email'), ('none', 'No email'), ('none_with_website', 'No email, has website')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.email == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="send" title="Send status">
+    {% for v, l in [('', 'Any send status'), ('unsent', 'Not emailed'), ('sent', 'Emailed'), ('failed', 'Send failed')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.send == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="source" title="Email source">
+    <option value="">Any source</option>
+    {% for s in sources %}<option {{ 'selected' if filters.source == s }}>{{ s }}</option>{% endfor %}
+  </select>
+  <select name="verification" title="Verification">
+    {% for v, l in [('', 'Any verification'), ('unverified', 'Unverified'), ('valid', 'Valid'), ('catch_all', 'Catch-all'), ('invalid', 'Invalid'), ('no_mx', 'No MX'), ('error', 'Error')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.verification == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="dnc" title="Do not contact">
+    {% for v, l in [('', 'Contactable or not'), ('0', 'Contactable'), ('1', 'Do not contact')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.dnc == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="sort" title="Sort">
+    {% for v, l in [('id', 'Sort: import order'), ('name', 'Sort: name'), ('city', 'Sort: city'), ('updated', 'Sort: recently changed')] %}
+      <option value="{{ v }}" {{ 'selected' if sort == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <button type="submit" class="primary">Filter</button>
+  <a href="{{ url_for('restaurants') }}" class="button">Reset</a>
+  <a href="{{ url_for('restaurants_export', **request.args) }}" class="button" title="Download these results as CSV">Export CSV</a>
+</form>
+
+{{ pager(page, pages, total) }}
+<div class="table-wrap">
+<table class="data">
+  <thead><tr><th>Name</th><th>City</th><th>Category</th><th>Email</th><th>Status</th><th>Website</th><th>Phone</th></tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr class="{{ 'dnc' if r.do_not_contact }}">
+      <td><a href="{{ url_for('restaurant', pk=r.id) }}">{{ r.name or '(no name)' }}</a>
+        {% if r.detail_scraped_at is none %}<span class="pill stub">stub</span>{% endif %}
+        {% if r.do_not_contact %}<span class="pill bad">do not contact</span>{% endif %}</td>
+      <td>{{ r.city }}</td>
+      <td class="muted">{{ r.category }}</td>
+      <td>{% if r.email %}<a href="{{ url_for('emails', q=r.email) }}">{{ r.email }}</a>
+            {% if r.email_shared > 1 %}<span class="pill warn" title="Shared by {{ r.email_shared }} restaurants">×{{ r.email_shared }}</span>{% endif %}
+            <span class="muted small">{{ r.email_source }}</span>{% endif %}</td>
+      <td>{{ status_pill(r.send_status) }}{{ status_pill(r.verification) }}{% if r.suppressed %}<span class="pill bad">suppressed</span>{% endif %}</td>
+      <td class="clip">{% if r.website %}<a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">{{ r.website|replace('https://', '')|replace('http://', '')|truncate(40) }}</a>{% endif %}</td>
+      <td class="nowrap">{{ r.phone }}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="muted">No restaurants match these filters.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{{ pager(page, pages, total) }}
+<datalist id="city-list"></datalist>
+{% endblock %}

@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, status_pill, email_actions with context %}
+{% block title %}{{ r.name }}{% endblock %}
+{% block content %}
+<p><a href="{{ request.referrer if request.referrer and '/restaurants' in request.referrer and request.referrer != request.url else url_for('restaurants') }}">← Back</a></p>
+<h1>{{ r.name or '(no name)' }} <span class="muted">{{ r.city }}</span></h1>
+<p class="links">
+  {% if r.foodyas_url %}<a href="{{ r.foodyas_url }}" target="_blank" rel="noopener noreferrer">Foodyas</a>{% endif %}
+  {% if r.restaurant_id %}<a href="https://www.facebook.com/{{ r.restaurant_id }}/about" target="_blank" rel="noopener noreferrer">Facebook About</a>{% endif %}
+  {% if r.website %}<a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">Website</a>{% endif %}
+  {% if r.instagram %}<a href="{{ r.instagram }}" target="_blank" rel="noopener noreferrer">Instagram</a>{% endif %}
+  <span class="muted">{{ 'Scraped ' ~ (r.detail_scraped_at|when) if r.detail_scraped_at is not none else 'Listing only — detail page not scraped yet' }} · updated {{ r.updated_at }} UTC</span>
+</p>
+
+<div class="grid two">
+  <form method="post" class="card edit">
+    {{ csrf() }}
+    <h2>Details</h2>
+    {% for f in fields %}
+      <label>{{ f|replace('_', ' ')|capitalize }}
+        {% if f in ('description', 'notes', 'opening_hours') %}
+          <textarea name="{{ f }}" rows="{{ 4 if f != 'opening_hours' else 2 }}">{{ r[f] }}</textarea>
+        {% else %}
+          <input name="{{ f }}" value="{{ r[f] }}" {% if f == 'email' %}type="email"{% endif %}>
+        {% endif %}
+      </label>
+      {% if f == 'email' and r.email_source %}<p class="muted small">Source: {{ r.email_source }}</p>{% endif %}
+    {% endfor %}
+    <label class="check"><input type="checkbox" name="do_not_contact" {{ 'checked' if r.do_not_contact }}> Do not contact</label>
+    <button type="submit" class="primary">Save</button>
+  </form>
+
+  <div>
+    <section class="card">
+      <h2>Email</h2>
+      {% if r.email %}
+        <p><b>{{ r.email }}</b> {{ status_pill(send.status if send) }} {{ status_pill(verification.status if verification) }}
+          {% if suppressed %}<span class="pill bad">suppressed</span>{% endif %}</p>
+        {% if send %}<p class="muted">{{ 'Sent' if send.status == 'sent' else 'Last attempt' }} {{ send.updated_at|when }} · {{ send.attempts }} attempt(s){% if send.last_error %} · {{ send.last_error }}{% endif %}</p>{% endif %}
+        {% if verification %}<p class="muted">Verified {{ verification.checked_at|when }}: {{ verification.detail }}</p>{% endif %}
+        {{ email_actions(r.email, suppressed, request.path) }}
+        {% if shared %}
+          <h3>Also used by {{ shared|length }}{{ '+' if shared|length == 50 }} other restaurant(s)</h3>
+          <ul class="plain">{% for s in shared %}<li><a href="{{ url_for('restaurant', pk=s.id) }}">{{ s.name }}</a> <span class="muted">{{ s.city }}</span></li>{% endfor %}</ul>
+        {% endif %}
+      {% else %}
+        <p class="muted">No email yet.</p>
+      {% endif %}
+    </section>
+
+    <section class="card">
+      <h2>Enrichment history</h2>
+      <h3>Website crawl</h3>
+      {% if web_attempt %}
+        <p class="muted">Crawled {{ web_attempt.attempted_at|when }}.</p>
+        {% if candidates %}
+          <p>Emails the crawler kept:</p>
+          <ul class="plain">
+          {% for c in candidates %}
+            <li>{{ c }}
+              {% if c != r.email %}
+                <form method="post" action="{{ url_for('restaurant_set_email', pk=r.id) }}" class="inline">
+                  {{ csrf() }}<input type="hidden" name="email" value="{{ c }}"><button class="small">Use this</button>
+                </form>
+              {% else %}<span class="pill ok">in use</span>{% endif %}
+            </li>
+          {% endfor %}
+          </ul>
+        {% else %}<p class="muted">No emails found on the site.</p>{% endif %}
+        {% set phones = web_attempt.phones|fromjson %}
+        {% if phones %}<p class="muted">Phones found: {{ phones|join(', ') }}</p>{% endif %}
+      {% elif r.website %}<p class="muted">Not crawled yet.</p>
+      {% else %}<p class="muted">No website.</p>{% endif %}
+
+      <h3>Facebook</h3>
+      {% if fb_attempt %}
+        <p class="muted">Visited {{ fb_attempt.attempted_at|when }} — {{ fb_attempt.email or 'no email found' }}</p>
+        {% if fb_attempt.email and fb_attempt.email != r.email %}
+          <form method="post" action="{{ url_for('restaurant_set_email', pk=r.id) }}" class="inline">
+            {{ csrf() }}<input type="hidden" name="email" value="{{ fb_attempt.email }}"><button class="small">Use {{ fb_attempt.email }}</button>
+          </form>
+        {% endif %}
+      {% else %}<p class="muted">Not visited yet.</p>{% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

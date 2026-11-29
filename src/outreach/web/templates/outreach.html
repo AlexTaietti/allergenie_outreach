@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, job_form, status_pill with context %}
+{% block title %}Outreach{% endblock %}
+{% block content %}
+<h1>Outreach</h1>
+<div class="grid two">
+  <section class="card">
+    <h2>Send</h2>
+    <p><b class="big">{{ pending|num }}</b> addresses are eligible to email. Excluded: already sent,
+      suppressed, do-not-contact, verified invalid / no MX, and malformed addresses.</p>
+    {% if config %}
+      {{ job_form(send_kind, next=url_for('outreach'), compact=true) }}
+      <p class="muted small">Starts a background job; you'll see its live log. <b>Dry run</b> is ticked by default.</p>
+    {% else %}
+      <div class="flash error">{{ config_error }}</div>
+      <p>Create <code>{{ config_path }}</code> — see <code>config/smtp.example.txt</code>.</p>
+    {% endif %}
+
+    <h3>Next up</h3>
+    <table class="compact">
+      {% for n in next_up %}<tr><td><a href="{{ url_for('restaurant', pk=n.restaurant_pk) }}">{{ n.name }}</a></td><td>{{ n.email }}</td><td class="muted">{{ n.city }}</td></tr>
+      {% else %}<tr><td class="muted">Nobody left to email.</td></tr>{% endfor %}
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>SMTP settings</h2>
+    {% if config %}
+      <dl class="kv">
+        {% for k in ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURITY', 'SMTP_USER', 'SMTP_PASS', 'FROM_NAME', 'FROM_EMAIL', 'SUBJECT', 'UNSUBSCRIBE_EMAIL'] %}
+          {% if config.get(k) %}<dt>{{ k }}</dt><dd>{{ config[k] }}</dd>{% endif %}
+        {% endfor %}
+      </dl>
+      <p class="muted small">Edit <code>{{ config_path }}</code> to change these. Credentials never leave that file.</p>
+      <h3>Test send</h3>
+      {{ job_form(test_kind, next=url_for('outreach'), compact=true) }}
+    {% else %}
+      <p class="muted">Not configured.</p>
+    {% endif %}
+
+    <h3>Recently sent</h3>
+    <table class="compact">
+      {% for s in recent %}<tr><td>{{ s.email }}</td><td>{{ status_pill(s.status) }}</td><td class="muted">{{ s.updated_at|when }}</td></tr>
+      {% else %}<tr><td class="muted">Nothing sent yet.</td></tr>{% endfor %}
+    </table>
+  </section>
+</div>
+
+<section class="card" id="template">
+  <h2>Email template</h2>
+  <p class="muted">HTML body, saved to <code>{{ template_path }}</code>. A plain-text version is generated from it
+    (or put your own in <code>config/email_plain.txt</code>) — <a href="{{ url_for('outreach_preview_text') }}" target="_blank">view plain text</a>.</p>
+  <div class="grid two editor">
+    <form method="post" action="{{ url_for('outreach_template') }}">
+      {{ csrf() }}
+      <textarea name="template" id="template-src" spellcheck="false">{{ template }}</textarea>
+      <button type="submit" class="primary">Save template</button>
+      <span class="muted small">The preview updates as you type; saving is what the sender uses.</span>
+    </form>
+    <iframe id="template-preview" sandbox title="Template preview" src="{{ url_for('outreach_preview') }}"></iframe>
+  </div>
+</section>
+{% endblock %}

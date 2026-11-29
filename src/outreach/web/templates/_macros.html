@@ -1,0 +1,56 @@
+{% macro csrf() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endmacro %}
+
+{% macro pager(page, pages, total) %}
+  <div class="pager">
+    <span class="muted">{{ total|num }} result{{ '' if total == 1 else 's' }}</span>
+    {% if pages > 1 %}
+      {% if page > 1 %}<a href="{{ page_url(page=1) }}">« First</a><a href="{{ page_url(page=page-1) }}">‹ Prev</a>{% endif %}
+      <span>Page {{ page|num }} of {{ pages|num }}</span>
+      {% if page < pages %}<a href="{{ page_url(page=page+1) }}">Next ›</a><a href="{{ page_url(page=pages) }}">Last »</a>{% endif %}
+    {% endif %}
+  </div>
+{% endmacro %}
+
+{% macro status_pill(value) %}
+  {% if value %}<span class="pill {{ value }}">{{ value|replace('_', ' ') }}</span>{% endif %}
+{% endmacro %}
+
+{% macro email_actions(email, suppressed, next) %}
+  <form method="post" action="{{ url_for('email_action') }}" class="inline">
+    {{ csrf() }}<input type="hidden" name="email" value="{{ email }}"><input type="hidden" name="next" value="{{ next }}">
+    {% if suppressed %}
+      <button name="action" value="unsuppress" class="small">Unsuppress</button>
+    {% else %}
+      <button name="action" value="suppress" class="small" title="Never email this address">Suppress</button>
+    {% endif %}
+    <button name="action" value="clear_suppress" class="small danger"
+            data-confirm="Remove {{ email }} from every restaurant and never email it?"
+            title="Junk address: remove it everywhere and suppress it">Junk</button>
+  </form>
+{% endmacro %}
+
+{% macro job_form(kind, next='', compact=false) %}
+  <form method="post" action="{{ url_for('job_start') }}" class="job-form{{ ' compact' if compact }}"
+        {% if kind.confirm %}data-confirm-unless-checked="dry_run" data-confirm="{{ kind.confirm }}"{% endif %}>
+    {{ csrf() }}<input type="hidden" name="kind" value="{{ kind.key }}"><input type="hidden" name="next" value="{{ next }}">
+    {% if not compact %}<h3>{{ kind.title }}</h3><p class="muted">{{ kind.description }}</p>{% endif %}
+    <div class="fields">
+      {% for opt in kind.options %}
+        {% if opt.kind == 'bool' %}
+          <label class="check"><input type="checkbox" name="{{ opt.name }}" {{ 'checked' if opt.default }}> {{ opt.label }}</label>
+        {% elif opt.kind == 'choice' %}
+          <label>{{ opt.label }}
+            <select name="{{ opt.name }}">{% for c in opt.choices %}<option {{ 'selected' if c == opt.default }}>{{ c }}</option>{% endfor %}</select>
+          </label>
+        {% else %}
+          <label>{{ opt.label }}
+            <input name="{{ opt.name }}" {% if opt.name == 'city' %}list="city-list" data-cities{% endif %}
+                   {% if opt.kind in ('int', 'float') %}type="number" min="{{ 1 if opt.kind == 'int' else 0 }}" step="{{ 1 if opt.kind == 'int' else 'any' }}"{% elif opt.name == 'address' %}type="email"{% endif %}
+                   value="{{ opt.default if opt.default is not none else '' }}" placeholder="{{ opt.help }}" {{ 'required' if opt.required }}>
+          </label>
+        {% endif %}
+      {% endfor %}
+    </div>
+    <button type="submit" class="primary">{{ 'Start' if not compact else kind.title }}</button>
+  </form>
+{% endmacro %}
