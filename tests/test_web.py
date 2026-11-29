@@ -3,18 +3,21 @@ import time
 
 import pytest
 
-from outreach import db
+from outreach import db, drafts
 from outreach.jobs import JOB_KINDS, JobError
 from outreach.web import create_app
-from tests.conftest import add_restaurant
+from tests.conftest import add_restaurant, qualify_all
 
 
 @pytest.fixture
-def client(settings, conn):
-    add_restaurant(conn, 1, email="hello@venue.com", website="https://venue.com", city="London")
-    add_restaurant(conn, 2, email="privacy@linktr.ee", city="London")
-    add_restaurant(conn, 3, email="privacy@linktr.ee", city="Leeds")
+def client(settings, conn, cfg, monkeypatch):
+    monkeypatch.setattr("outreach.appconfig.load", lambda path: cfg)
+    add_restaurant(conn, 1, name="Little Thai", category="Thai Restaurant", email="hello@littlethai.co.uk",
+                   website="https://littlethai.co.uk", description="Family-run, gluten free options")
+    add_restaurant(conn, 2, name="Linktree A", category="Cafe", email="privacy@linktr.ee")
+    add_restaurant(conn, 3, name="Grand Hotel", category="Hotel", email="stay@grandhotel.co.uk")
     add_restaurant(conn, 4, scraped=False, name="Stub Place")
+    qualify_all(conn, cfg)
     app = create_app(settings)
     app.config["TESTING"] = True
     return app.test_client()
@@ -26,76 +29,87 @@ def csrf(client):
 
 
 @pytest.mark.parametrize("url", [
-    "/", "/restaurants", "/restaurants?stage=all", "/restaurants?q=venue&email=has&sort=name",
-    "/restaurants?send=unsent&verification=unverified&dnc=0", "/restaurants/1", "/emails",
-    "/emails?shared=1&status=pending", "/emails?status=malformed", "/outreach", "/outreach/preview",
-    "/outreach/preview.txt", "/jobs", "/cities.json?q=Lo",
+    "/", "/restaurants", "/restaurants?stage=all&sort=id", "/restaurants?state=email_found&tier=A",
+    "/restaurants?state=disqualified&reason=hotel", "/restaurants?flag=PECR", "/restaurants/1", "/restaurants/3",
+    "/review", "/review?status=approved&kind=form", "/emails", "/emails?status=unsubscribed", "/jobs",
+    "/cities.json?q=Lo", "/restaurants/export.csv?tier=A",
 ])
 def test_pages_render(client, url):
     assert client.get(url).status_code == 200
-
-
-def test_restaurant_filters(client):
-    page = client.get("/restaurants?stage=all").get_data(as_text=True)
-    assert "Stub Place" in page and "4 results" in page
-    page = client.get("/restaurants?city=leeds").get_data(as_text=True)
-    assert "1 result" in page
-    csv_body = client.get("/restaurants/export.csv?email=has").get_data(as_text=True)
-    assert csv_body.count("\n") == 4 and "hello@venue.com" in csv_body
 
 
 def test_post_requires_csrf(client):
     assert client.post("/restaurants/1", data={"notes": "x"}).status_code == 400
 
 
-def test_edit_restaurant(client, conn):
+def test_lead_filters(client):
+    assert "4 results" in client.get("/restaurants?stage=all").get_data(as_text=True)
+    assert "1 result" in client.get("/restaurants?state=disqualified").get_data(as_text=True)
+    assert "Little Thai" in client.get("/restaurants?state=email_found").get_data(as_text=True)
+
+
+def test_edit_rescores_and_manual_include(client, conn):
     token = csrf(client)
-    r = client.post("/restaurants/1", data={"csrf": token, "email": "New@Venue.com", "notes": "Spoke to owner",
-                                            "do_not_contact": "on"})
-    assert r.status_code == 302
+    client.post("/restaurants/1", data={"csrf": token, "business_type": "sole_trader", "contact_name": "Priya"})
     row = db.get_restaurant(conn, 1)
-    assert (row["email"], row["email_source"], row["notes"], row["do_not_contact"]) == (
-        "new@venue.com", "manual", "Spoke to owner", 1)
-    r = client.post("/restaurants/1", data={"csrf": token, "email": "not-an-email"}, follow_redirects=True)
-    assert "doesn" in r.get_data(as_text=True)
-    assert db.get_restaurant(conn, 1)["email"] == "new@venue.com"
+    assert row["business_type"] == "sole_trader" and "PECR: sole trader" in row["flags"]
+    client.post("/restaurants/3/manual", data={"csrf": token, "manual_status": "include"})
+    state = conn.execute(f"SELECT {db.STATE_SQL} FROM restaurants r WHERE id = 3").fetchone()[0]
+    assert state == "email_found"
 
 
-def test_junk_email_action(client, conn):
+def test_review_flow(client, conn):
     token = csrf(client)
-    r = client.post("/emails/action", data={"csrf": token, "email": "privacy@linktr.ee",
+    r = client.post("/restaurants/1/draft", data={"csrf": token, "kind": "initial"})
+    assert r.status_code == 302
+    draft = conn.execute("SELECT * FROM drafts").fetchone()
+    page = client.get("/review").get_data(as_text=True)
+    assert "Allergen info for Little Thai" in page and "Copy brief for Claude" in page
+    # an edit that breaks the rules can't be approved
+    client.post(f"/review/{draft['id']}", data={"csrf": token, "action": "approve", "subject": draft["subject"],
+                                                "body": draft["body"] + "\n\nOnly £4.99!"})
+    assert conn.execute("SELECT status FROM drafts").fetchone()[0] == "draft"
+    client.post(f"/review/{draft['id']}", data={"csrf": token, "action": "approve", "subject": draft["subject"],
+                                                "body": draft["body"]})
+    assert conn.execute("SELECT status FROM drafts").fetchone()[0] == "approved"
+    client.post(f"/review/{draft['id']}", data={"csrf": token, "action": "unapprove"})
+    assert conn.execute("SELECT status FROM drafts").fetchone()[0] == "draft"
+
+
+def test_outcomes_and_junk(client, conn):
+    token = csrf(client)
+    client.post("/restaurants/1/outcome", data={"csrf": token, "outcome": "unsubscribed"})
+    assert conn.execute("SELECT outcome FROM email_sends WHERE email = 'hello@littlethai.co.uk'").fetchone()[0] == "unsubscribed"
+    assert conn.execute("SELECT 1 FROM suppressions WHERE email = 'hello@littlethai.co.uk'").fetchone()
+    r = client.post("/emails/action", data={"csrf": token, "email": "stay@grandhotel.co.uk",
                                             "action": "clear_suppress", "next": "//evil.com"})
     assert r.headers["Location"] == "/emails"
-    assert conn.execute("SELECT COUNT(*) FROM restaurants WHERE email = 'privacy@linktr.ee'").fetchone()[0] == 0
-    assert conn.execute("SELECT reason FROM suppressions").fetchone()[0] == "junk"
-
-
-def test_template_save(client, settings):
-    token = csrf(client)
-    client.post("/outreach/template", data={"csrf": token, "template": "<p>New body</p>\r\n"})
-    assert settings.template_html.read_text() == "<p>New body</p>\n"
+    assert db.get_restaurant(conn, 3)["email"] == ""
 
 
 def test_job_argv_validation():
-    form = {"batch": "10", "delay": "1.5", "city": "London", "dry_run": "on", "filter_email": ""}.get
-    assert JOB_KINDS["send"].build_argv(form) == [
-        "send", "--batch", "10", "--delay", "1.5", "--city", "London", "--dry-run"]
+    form = {"max_sends": "5", "dry_run": "on"}.get
+    assert JOB_KINDS["send"].build_argv(form) == ["send", "--max", "5", "--dry-run"]
+    assert JOB_KINDS["websites"].build_argv({"include_with_email": "on", "workers": "8"}.get) == [
+        "scrape", "websites", "--workers", "8", "--all"]
+    assert JOB_KINDS["draft"].build_argv({"limit": "10", "min_tier": "A", "followups": "on"}.get) == [
+        "draft", "--limit", "10", "--min-tier", "A", "--followups"]
     with pytest.raises(JobError):
-        JOB_KINDS["send"].build_argv({"batch": "-1"}.get)
+        JOB_KINDS["draft"].build_argv({"min_tier": "Z"}.get)
     with pytest.raises(JobError):
         JOB_KINDS["websites"].build_argv({"city": "--retry-failed"}.get)
-    with pytest.raises(JobError):
-        JOB_KINDS["send-test"].build_argv({}.get)
-    assert JOB_KINDS["send-test"].build_argv({"address": "me@x.com"}.get) == ["send-test", "me@x.com"]
+    assert JOB_KINDS["send-test"].build_argv({"address": "me@x.com", "draft": "3"}.get) == [
+        "send-test", "me@x.com", "--draft", "3"]
 
 
-def test_run_job_end_to_end(client, conn, smtp_config):
-    """Start a dry-run send from the UI; it runs as a real subprocess."""
+def test_run_job_end_to_end(client, conn, cfg):
+    """Approve a draft, then run a dry-run send from the UI as a real subprocess."""
+    with db.transaction(conn):
+        did = drafts.save(conn, dict(db.get_restaurant(conn, 1)), drafts.compose(dict(db.get_restaurant(conn, 1)), cfg), cfg)
+        assert drafts.approve(conn, did, cfg) == []
     token = csrf(client)
-    r = client.post("/jobs", data={"csrf": token, "kind": "send", "batch": "5", "dry_run": "on"})
-    assert r.status_code == 302
+    r = client.post("/jobs", data={"csrf": token, "kind": "send", "dry_run": "on", "ignore_hours": "on"})
     job_id = int(r.headers["Location"].rsplit("/", 1)[1])
-    second = client.post("/jobs", data={"csrf": token, "kind": "send", "dry_run": "on"}, follow_redirects=True)
     deadline = time.time() + 30
     while time.time() < deadline:
         data = client.get(f"/jobs/{job_id}/log").get_json()
@@ -103,7 +117,6 @@ def test_run_job_end_to_end(client, conn, smtp_config):
             break
         time.sleep(0.2)
     assert data["status"] == "succeeded", data
-    assert "[DRY RUN]" in data["text"] and "hello@venue.com" in data["text"]
-    assert conn.execute("SELECT COUNT(*) FROM email_sends").fetchone()[0] == 0
-    # A second send job while the first was running is refused (or ran after it finished).
-    assert second.status_code == 200
+    log = client.get(f"/jobs/{job_id}/log").get_json()["text"]
+    assert "[DRY RUN] would send" in log and "hello@littlethai.co.uk" in log
+    assert conn.execute("SELECT status FROM drafts").fetchone()[0] == "approved"

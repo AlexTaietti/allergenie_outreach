@@ -1,22 +1,23 @@
 {% extends "base.html" %}
 {% from "_macros.html" import pager, status_pill with context %}
-{% block title %}Restaurants{% endblock %}
+{% block title %}Leads{% endblock %}
 {% block content %}
-<h1>Restaurants</h1>
+<h1>Leads</h1>
 <form class="filters" method="get">
   <input type="search" name="q" value="{{ filters.q }}" placeholder="Search name, email, website, phone, address, FB id" autofocus>
   <input name="city" value="{{ filters.city }}" placeholder="City" list="city-list" data-cities>
-  <select name="stage" title="Stage">
-    {% for v, l in [('scraped', 'Scraped'), ('stub', 'Not scraped yet'), ('all', 'All listings')] %}
-      <option value="{{ v }}" {{ 'selected' if filters.stage == v }}>{{ l }}</option>{% endfor %}
+  <select name="state" title="Pipeline state">
+    <option value="">Any state</option>
+    <option value="qualified" {{ 'selected' if filters.state == 'qualified' }}>Qualified (not disqualified)</option>
+    {% for v, l in state_labels.items() %}<option value="{{ v }}" {{ 'selected' if filters.state == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="tier" title="Fit tier">
+    {% for v, l in [('', 'Any tier'), ('A', 'Tier A'), ('B', 'Tier B'), ('C', 'Tier C')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.tier == v }}>{{ l }}</option>{% endfor %}
   </select>
   <select name="email" title="Email">
     {% for v, l in [('', 'Any email'), ('has', 'Has email'), ('none', 'No email'), ('none_with_website', 'No email, has website')] %}
       <option value="{{ v }}" {{ 'selected' if filters.email == v }}>{{ l }}</option>{% endfor %}
-  </select>
-  <select name="send" title="Send status">
-    {% for v, l in [('', 'Any send status'), ('unsent', 'Not emailed'), ('sent', 'Emailed'), ('failed', 'Send failed')] %}
-      <option value="{{ v }}" {{ 'selected' if filters.send == v }}>{{ l }}</option>{% endfor %}
   </select>
   <select name="source" title="Email source">
     <option value="">Any source</option>
@@ -26,14 +27,19 @@
     {% for v, l in [('', 'Any verification'), ('unverified', 'Unverified'), ('valid', 'Valid'), ('catch_all', 'Catch-all'), ('invalid', 'Invalid'), ('no_mx', 'No MX'), ('error', 'Error')] %}
       <option value="{{ v }}" {{ 'selected' if filters.verification == v }}>{{ l }}</option>{% endfor %}
   </select>
-  <select name="dnc" title="Do not contact">
-    {% for v, l in [('', 'Contactable or not'), ('0', 'Contactable'), ('1', 'Do not contact')] %}
-      <option value="{{ v }}" {{ 'selected' if filters.dnc == v }}>{{ l }}</option>{% endfor %}
+  <select name="flag" title="Review flag">
+    {% for v, l in [('', 'Any flags'), ('personal-looking', 'Personal-looking address'), ("doesn't match", 'Domain mismatch'), ('deleted or hidden', 'Facebook deleted'), ('sensitive', 'Sensitive'), ('PECR', 'PECR check'), ('removed', 'Junk email removed')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.flag == v }}>{{ l }}</option>{% endfor %}
+  </select>
+  <select name="stage" title="Stage">
+    {% for v, l in [('scraped', 'Scraped'), ('stub', 'Not scraped yet'), ('all', 'All listings')] %}
+      <option value="{{ v }}" {{ 'selected' if filters.stage == v }}>{{ l }}</option>{% endfor %}
   </select>
   <select name="sort" title="Sort">
-    {% for v, l in [('id', 'Sort: import order'), ('name', 'Sort: name'), ('city', 'Sort: city'), ('updated', 'Sort: recently changed')] %}
+    {% for v, l in [('score', 'Sort: best fit'), ('id', 'Sort: import order'), ('name', 'Sort: name'), ('city', 'Sort: city'), ('updated', 'Sort: recently changed')] %}
       <option value="{{ v }}" {{ 'selected' if sort == v }}>{{ l }}</option>{% endfor %}
   </select>
+  {% if filters.reason %}<input type="hidden" name="reason" value="{{ filters.reason }}"><span class="pill bad">{{ filters.reason }}</span>{% endif %}
   <button type="submit" class="primary">Filter</button>
   <a href="{{ url_for('restaurants') }}" class="button">Reset</a>
   <a href="{{ url_for('restaurants_export', **request.args) }}" class="button" title="Download these results as CSV">Export CSV</a>
@@ -42,24 +48,23 @@
 {{ pager(page, pages, total) }}
 <div class="table-wrap">
 <table class="data">
-  <thead><tr><th>Name</th><th>City</th><th>Category</th><th>Email</th><th>Status</th><th>Website</th><th>Phone</th></tr></thead>
+  <thead><tr><th class="num">Fit</th><th>Name</th><th>City</th><th>Category</th><th>Email</th><th>State</th><th>Website</th></tr></thead>
   <tbody>
   {% for r in rows %}
-    <tr class="{{ 'dnc' if r.do_not_contact }}">
+    {% set flags = r.flags|fromjson %}
+    <tr class="{{ 'dnc' if r.state == 'disqualified' or r.do_not_contact }}">
+      <td class="num nowrap">{% if r.final_score is not none %}<span class="tier t{{ r.fit_tier }}">{{ r.fit_tier }}</span> {{ r.final_score }}{% endif %}</td>
       <td><a href="{{ url_for('restaurant', pk=r.id) }}">{{ r.name or '(no name)' }}</a>
         {% if r.detail_scraped_at is none %}<span class="pill stub">stub</span>{% endif %}
-        {% if r.do_not_contact %}<span class="pill bad">do not contact</span>{% endif %}</td>
+        {% if flags %}<span class="pill warn" title="{{ flags|join(' · ') }}">⚑ {{ flags|length }}</span>{% endif %}</td>
       <td>{{ r.city }}</td>
       <td class="muted">{{ r.category }}</td>
-      <td>{% if r.email %}<a href="{{ url_for('emails', q=r.email) }}">{{ r.email }}</a>
-            {% if r.email_shared > 1 %}<span class="pill warn" title="Shared by {{ r.email_shared }} restaurants">×{{ r.email_shared }}</span>{% endif %}
-            <span class="muted small">{{ r.email_source }}</span>{% endif %}</td>
-      <td>{{ status_pill(r.send_status) }}{{ status_pill(r.verification) }}{% if r.suppressed %}<span class="pill bad">suppressed</span>{% endif %}</td>
-      <td class="clip">{% if r.website %}<a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">{{ r.website|replace('https://', '')|replace('http://', '')|truncate(40) }}</a>{% endif %}</td>
-      <td class="nowrap">{{ r.phone }}</td>
+      <td>{% if r.email %}<a href="{{ url_for('emails', q=r.email) }}">{{ r.email }}</a> <span class="muted small">{{ r.email_source }}</span>{{ status_pill(r.verification) }}{% endif %}</td>
+      <td>{{ status_pill(r.state) }}{% if r.state == 'disqualified' %}<span class="muted small">{{ r.disqualified or 'by hand' }}</span>{% endif %}</td>
+      <td class="clip">{% if r.website %}<a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">{{ r.website|replace('https://', '')|replace('http://', '')|truncate(36) }}</a>{% endif %}</td>
     </tr>
   {% else %}
-    <tr><td colspan="7" class="muted">No restaurants match these filters.</td></tr>
+    <tr><td colspan="7" class="muted">No leads match these filters.</td></tr>
   {% endfor %}
   </tbody>
 </table>

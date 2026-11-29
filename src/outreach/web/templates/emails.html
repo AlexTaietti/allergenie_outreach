@@ -10,6 +10,7 @@ every restaurant and suppresses it so it is never emailed.</p>
   <input type="search" name="q" value="{{ q }}" placeholder="Address contains…">
   <select name="status">
     {% for v, l in [('', 'Any status'), ('pending', 'Not emailed yet'), ('sent', 'Emailed'), ('failed', 'Send failed'),
+                    ('replied', 'Replied'), ('bounced', 'Bounced'), ('unsubscribed', 'Opted out'),
                     ('suppressed', 'Suppressed'), ('malformed', 'Malformed (never sent)'), ('valid', 'Verified valid'), ('catch_all', 'Catch-all'),
                     ('invalid', 'Invalid'), ('no_mx', 'No MX'), ('error', 'Verify error')] %}
       <option value="{{ v }}" {{ 'selected' if status == v }}>{{ l }}</option>{% endfor %}
@@ -35,7 +36,7 @@ every restaurant and suppresses it so it is never emailed.</p>
         {% else %}<a href="{{ url_for('restaurants', q=e.email, stage='all') }}" class="{{ 'warn-text' if e.restaurants > 2 }}">{{ e.restaurants }} restaurants</a>{% endif %}
       </td>
       <td class="muted">{{ e.sources }}</td>
-      <td>{{ status_pill(e.send_status) }}{{ status_pill(e.verification) }}
+      <td>{{ status_pill(e.send_status) }}{{ status_pill(e.outcome) }}{{ status_pill(e.verification) }}
           {% if e.suppressed %}<span class="pill bad">suppressed</span>{% endif %}
           {% if e.dnc %}<span class="pill bad">do not contact</span>{% endif %}
           {% if e.send_status == 'sent' %}<span class="muted small">{{ e.sent_at|when }}</span>{% endif %}</td>

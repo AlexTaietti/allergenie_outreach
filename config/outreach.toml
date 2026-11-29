@@ -1,0 +1,59 @@
+# Allergenie outreach settings. Everything here can change without a code change.
+# SMTP/IMAP credentials live separately in config/smtp.txt (gitignored).
+
+[product]
+name = "Allergenie"
+site = "allergenie.co.uk"
+demo_url = "https://allergenie.co.uk/menu/guest/14"
+# Kept for replies only. Prices never appear in cold emails (the draft linter rejects them).
+monthly_price = "£4.99"
+plan_limits = { dishes = 500, menus = 30, sections_per_menu = 50, venues = 10 }
+
+[sender]
+name = "Alex Taietti"
+title = "Founder, Allergenie"
+email = "alex@allergenie.co.uk"
+
+[sending]
+# Warm-up: 5–10/day in weeks 1–2, 10–20/day in weeks 3–4 (if replies come in and
+# bounces stay low), then 20–40/day. Stay at or below ~50 per mailbox.
+daily_limit = 8
+timezone = "Europe/London"
+working_days = [1, 2, 3, 4, 5]      # ISO weekdays, Monday = 1
+working_hours = ["09:30", "17:00"]
+# Sends are spread through the working day: wait this long between emails.
+min_gap_minutes = 12
+max_gap_minutes = 35
+# Pause all sending if bounces exceed this share of sends (once min_sends_for_bounce_check sent).
+max_bounce_rate = 0.025
+min_sends_for_bounce_check = 40
+# One follow-up only, in the same thread, this many days after the first email.
+followup_after_days = [4, 7]
+# Share of first emails that carry no link and offer a demo instead.
+no_link_share = 0.5
+
+[qualify]
+# A business email domain on more than this many rows = chain/franchise.
+chain_domain_rows = 5
+# The same normalised name on more than this many rows = chain/franchise.
+chain_name_rows = 4
+known_chains = [
+  "nando's", "nandos", "wagamama", "gordon ramsay", "coya", "gaucho", "comptoir libanais",
+  "filli cafe", "brasserie blanc", "pizza express", "pizzaexpress", "domino's", "dominos",
+  "mcdonald's", "burger king", "kfc", "subway", "greggs", "pret a manger", "costa", "starbucks",
+  "caffe nero", "five guys", "wahaca", "itsu", "leon", "zizzi", "ask italian", "prezzo",
+  "frankie & benny's", "harvester", "toby carvery", "wetherspoon", "honest burgers",
+  "bills", "dishoom", "franco manca", "byron", "giraffe", "carluccio's", "papa john's",
+  "pizza hut", "tortilla", "chipotle", "wasabi", "yo! sushi", "yo sushi", "tgi fridays",
+  "deliveroo", "just eat", "uber eats",
+]
+# Interactive allergen filters already on a site (a competitor's customer).
+competitor_markers = [
+  "filter by allergen", "filter by allergy", "allergen filter", "select your allergens",
+  "choose your allergens", "allergy filter", "dietary filter",
+]
+
+[tiers]
+# final_score thresholds
+A = 9
+B = 6

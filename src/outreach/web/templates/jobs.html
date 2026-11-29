@@ -3,7 +3,8 @@
 {% block title %}Jobs{% endblock %}
 {% block content %}
 <h1>Jobs</h1>
-<p class="muted">Each job runs the same <code>outreach</code> command you'd run in a terminal, in the background.
+<p class="muted">Typical order: scrape → find emails → <b>qualify &amp; score</b> → write drafts → review → send → check inbox.
+Each job runs the same <code>outreach</code> command you'd run in a terminal, in the background.
 Stopping one is like pressing Ctrl+C: it saves its progress and exits, and the next run carries on.</p>
 
 <section class="card">
@@ -22,10 +23,10 @@ Stopping one is like pressing Ctrl+C: it saves its progress and exits, and the n
 </section>
 
 <div class="grid three">
-  {% for key in ['foodyas', 'websites', 'facebook', 'verify'] %}
+  {% for key in ['foodyas', 'websites', 'facebook', 'qualify', 'verify', 'draft', 'inbox'] %}
     <section class="card" id="{{ key }}">{{ job_form(kinds[key]) }}</section>
   {% endfor %}
-  <section class="card"><h3>Send email</h3><p class="muted">Sending lives on the <a href="{{ url_for('outreach') }}">Outreach</a> page.</p></section>
+  <section class="card"><h3>Send email</h3><p class="muted">Sending lives in the <a href="{{ url_for('review') }}">review queue</a>, next to the drafts you approve.</p></section>
 </div>
 <datalist id="city-list"></datalist>
 {% endblock %}

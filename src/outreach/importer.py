@@ -10,6 +10,13 @@ Reads from a data directory (default: data/):
     email_status.json               sent / failed
     email_verification.json         verifier results
 
+Columns from the hand-built CSV are carried over too: `contacted`,
+`social_activity`/`last_post` (social activity), `web_findings` (kept as a note),
+`message` (becomes a draft in the review queue), and the `find_emails.py` output
+columns `found_email`/`all_emails_found`/`crawl_status` — plus its
+`find_emails_progress.jsonl`. Everything is matched on the Foodyas URL or the
+website, never on row position. Fit scores are recomputed by `outreach qualify`.
+
 Safe to re-run: existing rows are only filled in where empty, unless
 overwrite=True, in which case CSV values replace what's in the database.
 """
@@ -22,7 +29,7 @@ import logging
 import sqlite3
 from pathlib import Path
 
-from outreach import db
+from outreach import db, text
 from outreach.scrapers.foodyas import META_DISCOVERY_DONE
 
 log = logging.getLogger("outreach.importer")
@@ -104,6 +111,7 @@ def import_legacy(conn: sqlite3.Connection, data_dir: Path, csv_path: Path | Non
                         detail_scraped_at = COALESCE(restaurants.detail_scraped_at, excluded.detail_scraped_at)""",
                 records,
             )
+        report.update(_import_extra_columns(conn, rows, ts))
         report["csv"] = str(csv_path)
         report["csv_rows"] = len(records)
         log.info(f"Imported {len(records)} restaurants from {csv_path.name}")
@@ -163,8 +171,92 @@ def import_legacy(conn: sqlite3.Connection, data_dir: Path, csv_path: Path | Non
             [(db.norm_email(k), v.get("status", "error"), v.get("detail", ""), legacy_ts)
              for k, v in verification.items()])
 
+    report["find_emails_sites"] = _import_find_emails_progress(conn, data_dir / "find_emails_progress.jsonl")
     report.update(fb_attempts=len(fb_attempts), website_attempts=len(web_raw),
                   email_status=len(status), verifications=len(verification))
     log.info(f"Imported {len(fb_attempts)} Facebook attempts, {len(web_raw)} website attempts, "
              f"{len(status)} send statuses, {len(verification)} verifications.")
     return report
+
+
+def _import_extra_columns(conn: sqlite3.Connection, rows: list[dict], ts: str) -> dict:
+    """Columns added by hand in the earlier session, matched on foodyas_url."""
+    from outreach.qualify import social_state
+
+    fields = set(rows[0].keys()) if rows else set()
+    report = {"contacted": 0, "messages_to_drafts": 0, "found_emails": 0}
+    with db.transaction(conn):
+        for r in rows:
+            url = (r.get("foodyas_url") or "").strip()
+            row = conn.execute("SELECT * FROM restaurants WHERE foodyas_url = ?", (url,)).fetchone()
+            if not url or row is None:
+                continue
+            sets: dict[str, str] = {}
+            contacted = (r.get("contacted") or "").strip()
+            if contacted and not row["contacted"]:
+                sets["contacted"] = contacted
+                report["contacted"] += 1
+            social_raw, last_post = (r.get("social_activity") or "").strip(), (r.get("last_post") or "").strip()
+            if (social_raw or last_post) and not row["social_status"] and not row["last_post"]:
+                sets["social_status"] = social_state(social_raw, last_post)
+                sets["last_post"] = last_post
+            notes = [n for n in (row["notes"],) if n]
+            if social_raw and f"Facebook (CSV): {social_raw}" not in row["notes"]:
+                notes.append(f"Facebook (CSV): {social_raw}")
+            web_notes = (r.get("web_findings") or "").strip()
+            if web_notes and f"Website (CSV): {web_notes}" not in row["notes"]:
+                notes.append(f"Website (CSV): {web_notes}")
+            if len(notes) > (1 if row["notes"] else 0):
+                sets["notes"] = "\n".join(notes)
+            found = db.norm_email(r.get("found_email"))
+            if found and not row["email"] and text.plausible_email(found):
+                sets["email"], sets["email_source"] = found, "website"
+                report["found_emails"] += 1
+            if sets:
+                sets["updated_at"] = ts
+                conn.execute(f"UPDATE restaurants SET {', '.join(f'{k} = ?' for k in sets)} WHERE id = ?",
+                             [*sets.values(), row["id"]])
+            # A drafted message from the earlier session: into the review queue, never sent as-is.
+            message = (r.get("message") or "").strip()
+            email = sets.get("email") or row["email"]
+            if message and not contacted and email and not conn.execute(
+                    "SELECT 1 FROM drafts WHERE restaurant_id = ?", (row["id"],)).fetchone():
+                subject, body = "", message
+                first, _, rest = message.partition("\n")
+                if first.lower().startswith("subject:"):
+                    subject, body = first.split(":", 1)[1].strip(), rest.strip()
+                conn.execute(
+                    "INSERT INTO drafts (restaurant_id, kind, email, variant, subject, body, flags, status, "
+                    "created_at, updated_at) VALUES (?, 'initial', ?, 'imported', ?, ?, ?, 'draft', ?, ?)",
+                    (row["id"], email, subject, body, json.dumps(["imported from the CSV — review before approving"]),
+                     ts, ts))
+                report["messages_to_drafts"] += 1
+    if "found_email" in fields or "message" in fields or "contacted" in fields:
+        log.info(f"CSV extras: {report['contacted']} contacted, {report['found_emails']} found emails, "
+                 f"{report['messages_to_drafts']} drafted messages → review queue")
+    return report
+
+
+def _import_find_emails_progress(conn: sqlite3.Connection, path: Path) -> int:
+    """find_emails.py's resumable results, keyed by website."""
+    if not path.exists():
+        return 0
+    n = 0
+    with db.transaction(conn), open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            site = text.clean_website(r.get("site", ""))
+            if not site:
+                continue
+            emails = [e for e in (x.strip() for x in (r.get("all_emails_found") or "").split(";")) if e]
+            conn.execute(
+                "INSERT INTO website_attempts (url_key, website, emails, phones, attempted_at, status, best, found_on) "
+                "VALUES (?, ?, ?, '[]', '', ?, ?, ?) ON CONFLICT(url_key) DO NOTHING",
+                (db.website_key(site), site, json.dumps(emails), r.get("status", ""), r.get("found_email", ""),
+                 r.get("found_on", "")))
+            n += 1
+    log.info(f"Imported {n} sites from {path.name}")
+    return n

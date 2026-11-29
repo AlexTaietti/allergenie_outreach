@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, job_form, pager, status_pill with context %}
+{% block title %}Review{% endblock %}
+{% block content %}
+<h1>Review queue</h1>
+<p class="muted">Nothing is sent until you approve it. Edit freely; the rules are re-checked on save, and anything marked ✗ blocks approval.
+  To polish a draft with Claude, use <b>Copy brief for Claude</b>, paste it into a chat, then paste the result back here.</p>
+
+<div class="review-layout">
+  <div>
+    <nav class="tabs">
+      {% for st, label in [('draft', 'To review'), ('approved', 'Approved'), ('sent', 'Sent'), ('blocked', 'Blocked'), ('failed', 'Failed'), ('rejected', 'Rejected')] %}
+        <a href="{{ url_for('review', status=st, kind=kind) }}" class="{{ 'active' if status == st }}">{{ label }} <span class="muted">{{ counts.get(st, 0) }}</span></a>
+      {% endfor %}
+      <select onchange="location.href=this.value" title="Kind">
+        {% for k, l in [('', 'All kinds'), ('initial', 'First emails'), ('followup', 'Follow-ups'), ('form', 'Contact forms')] %}
+          <option value="{{ url_for('review', status=status, kind=k) }}" {{ 'selected' if kind == k }}>{{ l }}</option>{% endfor %}
+      </select>
+    </nav>
+    {{ pager(page, pages, total) }}
+
+    {% for d in rows %}
+      {% set flags = d.flags|fromjson %}
+      {% set blocking = flags|blocking %}
+      <article class="card draft" id="d{{ d.id }}">
+        <header>
+          <div>
+            <a href="{{ url_for('restaurant', pk=d.restaurant_id) }}"><b>{{ d.name }}</b></a> <span class="muted">{{ d.city }} · {{ d.category }}</span>
+            {% if d.final_score is not none %}<span class="tier t{{ d.fit_tier }}">{{ d.fit_tier }} · {{ d.final_score }}</span>{% endif %}
+          </div>
+          <div class="muted small">
+            #{{ d.id }} · {{ {'initial': 'first email', 'followup': 'follow-up', 'form': 'contact form'}[d.kind] }}
+            {% if d.variant %}· {{ d.variant|replace('_', ' ') }}{% endif %}
+            {% if d.email %}· to <b>{{ d.email }}</b> ({{ d.email_source or 'source unknown' }}){% elif d.kind == 'form' and d.website %}· <a href="{{ d.website }}" target="_blank" rel="noopener noreferrer">open their website</a>{% endif %}
+            · {{ d.business_type|replace('_', ' ') }}
+            {% if d.sent_at %}· sent {{ d.sent_at }} UTC{% endif %}
+          </div>
+        </header>
+        {% if d.error %}<div class="flash error">{{ d.error }}</div>{% endif %}
+        {% if flags %}
+          <ul class="plain flags">{% for f in flags %}<li class="{{ 'bad' if f.startswith('✗') }}">{{ f if f.startswith('✗') else '⚑ ' ~ f }}</li>{% endfor %}</ul>
+        {% endif %}
+        <details class="small muted"><summary>Why this lead</summary><ul class="plain">{% for reason in d.fit_reasons|fromjson %}<li>{{ reason }}</li>{% endfor %}</ul></details>
+
+        {% if d.status == 'sent' %}
+          {% if d.subject %}<p><b>{{ d.subject }}</b></p>{% endif %}
+          <pre class="email">{{ d.body }}</pre>
+        {% else %}
+          <form method="post" action="{{ url_for('review_update', draft_id=d.id) }}">
+            {{ csrf() }}<input type="hidden" name="next" value="{{ request.full_path }}">
+            {% if d.kind != 'form' %}<label>Subject <input name="subject" value="{{ d.subject }}"></label>{% endif %}
+            <label>Body <span class="muted small" data-count-for="body-{{ d.id }}"></span>
+              <textarea name="body" id="body-{{ d.id }}" rows="22" spellcheck="true">{{ d.body }}</textarea></label>
+            <div class="actions">
+              {% if d.kind == 'form' %}
+                <button type="button" class="small" data-copy="body-{{ d.id }}">Copy message</button>
+                <button name="action" value="mark_sent" class="primary" data-confirm="Record that you sent this through their contact form?">Mark sent via form</button>
+              {% elif d.status == 'approved' %}
+                <button name="action" value="unapprove">Back to drafts</button>
+              {% else %}
+                <button name="action" value="approve" class="primary" {{ 'disabled title="Fix the ✗ problems first (save to re-check)"'|safe if blocking }}>Approve</button>
+              {% endif %}
+              <button name="action" value="save">Save</button>
+              {% if d.status != 'rejected' %}<button name="action" value="reject" class="danger">Reject</button>{% endif %}
+              {% if briefs.get(d.id) %}
+                <button type="button" class="small" data-copy="brief-{{ d.id }}" title="Paste into a Claude chat, then paste the improved email back here">Copy brief for Claude</button>
+                <textarea id="brief-{{ d.id }}" class="hidden" readonly>{{ briefs[d.id] }}</textarea>
+              {% endif %}
+            </div>
+          </form>
+        {% endif %}
+      </article>
+    {% else %}
+      <p class="muted card">Nothing here.{% if status == 'draft' %} Write some drafts with the panel on the right.{% endif %}</p>
+    {% endfor %}
+    {{ pager(page, pages, total) }}
+  </div>
+
+  <aside>
+    <section class="card">
+      <h2>Sending</h2>
+      {% if sending.paused %}<div class="flash error">{{ sending.paused }}</div>{% endif %}
+      {% if mailbox_error %}<div class="flash error">{{ mailbox_error }} See <code>config/smtp.example.txt</code>.</div>{% endif %}
+      <dl class="kv">
+        <dt>Today</dt><dd><b>{{ sending.today }}</b> / {{ sending.limit }}</dd>
+        <dt>Now</dt><dd>{{ sending.why }}</dd>
+        <dt>Bounces</dt><dd>{{ '%.1f'|format(sending.rate * 100) }}%</dd>
+        <dt>Gap</dt><dd>{{ cfg.sending.min_gap_minutes|int }}–{{ cfg.sending.max_gap_minutes|int }} min</dd>
+      </dl>
+      <p class="muted small">Limits and hours are in <code>config/outreach.toml</code>. Raise <code>daily_limit</code> as the mailbox warms up.</p>
+      {{ job_form(kinds['send'], next=request.full_path, compact=true) }}
+      <h3>Inbox</h3>
+      <p class="muted small">Picks up replies, bounces and opt-outs. Opt-outs are suppressed immediately.</p>
+      {{ job_form(kinds['inbox'], next=request.full_path, compact=true) }}
+    </section>
+    <section class="card">
+      <h2>Write drafts</h2>
+      {% if followups_due %}<div class="flash">{{ followups_due }} first email(s) are due a follow-up — tick “Follow-ups” below.</div>{% endif %}
+      {{ job_form(kinds['draft'], next=request.full_path, compact=true) }}
+      <h3>Test</h3>
+      {{ job_form(kinds['send-test'], next=request.full_path, compact=true) }}
+    </section>
+  </aside>
+</div>
+<datalist id="city-list"></datalist>
+{% endblock %}

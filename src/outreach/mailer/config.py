@@ -1,9 +1,8 @@
-"""SMTP settings and the email body template."""
+"""Mailbox credentials (config/smtp.txt, gitignored): SMTP for sending, IMAP for replies/bounces."""
 
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,21 +10,27 @@ from outreach.settings import Settings
 
 log = logging.getLogger("outreach.mailer")
 
-REQUIRED_KEYS = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "FROM_EMAIL", "SUBJECT")
+REQUIRED_KEYS = ("SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS")
 
 CONFIG_TEMPLATE = """\
-# SMTP configuration — fill in your details and save. This file is gitignored.
-SMTP_HOST=mail.yourdomain.com
+# Mailbox settings — fill in and save. This file is gitignored.
+# Send from your real mailbox (not a bulk-mail tool), with SPF, DKIM and DMARC passing.
+SMTP_HOST=smtp.yourprovider.com
 SMTP_PORT=587
 # SMTP_SECURITY: tls = STARTTLS on port 587 (most common), ssl = SSL/TLS on port 465
 SMTP_SECURITY=tls
-SMTP_USER=you@yourdomain.com
+SMTP_USER=alex@allergenie.co.uk
 SMTP_PASS=yourpassword
-FROM_NAME=Your Name
-FROM_EMAIL=you@yourdomain.com
-SUBJECT=Your subject line here
-# Address for the List-Unsubscribe header (defaults to FROM_EMAIL)
+# Optional — default to the [sender] in config/outreach.toml
+FROM_NAME=
+FROM_EMAIL=
 UNSUBSCRIBE_EMAIL=
+# IMAP, for `outreach inbox` (replies, bounces, opt-outs). User/password default to SMTP's.
+IMAP_HOST=imap.yourprovider.com
+IMAP_PORT=993
+IMAP_USER=
+IMAP_PASS=
+IMAP_FOLDER=INBOX
 """
 
 
@@ -44,13 +49,25 @@ class SmtpConfig:
     def get(self, key: str, default: str = "") -> str:
         return self.values.get(key) or default
 
+    def from_email(self, cfg) -> str:
+        return self.get("FROM_EMAIL") or cfg.sender.email or self.values["SMTP_USER"]
+
+    def unsubscribe_email(self, cfg) -> str:
+        return self.get("UNSUBSCRIBE_EMAIL") or self.from_email(cfg)
+
     @property
-    def unsubscribe_email(self) -> str:
-        return self.get("UNSUBSCRIBE_EMAIL") or self.values["FROM_EMAIL"]
+    def imap(self) -> dict:
+        return {
+            "host": self.get("IMAP_HOST"),
+            "port": int(self.get("IMAP_PORT", "993")),
+            "user": self.get("IMAP_USER") or self.get("SMTP_USER"),
+            "password": self.get("IMAP_PASS") or self.get("SMTP_PASS"),
+            "folder": self.get("IMAP_FOLDER", "INBOX"),
+        }
 
     def public(self) -> dict:
-        """Settings safe to show in the UI (no password)."""
-        return {k: ("••••••" if k == "SMTP_PASS" and v else v) for k, v in self.values.items()}
+        """Settings safe to show in the UI (no passwords)."""
+        return {k: ("••••••" if k.endswith("_PASS") and v else v) for k, v in self.values.items()}
 
 
 def config_path(settings: Settings) -> Path:
@@ -79,9 +96,8 @@ def load_config(settings: Settings, create: bool = True) -> SmtpConfig:
         if create:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(CONFIG_TEMPLATE, encoding="utf-8")
-            raise ConfigError(f"SMTP config not found — created a template at {path}. "
-                              "Fill it in and re-run.")
-        raise ConfigError(f"SMTP config not found at {path}.")
+            raise ConfigError(f"Mailbox config not found — created a template at {path}. Fill it in and re-run.")
+        raise ConfigError(f"Mailbox config not found at {path}.")
     values = parse_config(path.read_text(encoding="utf-8"))
     missing = [k for k in REQUIRED_KEYS if not values.get(k)]
     if missing:
@@ -90,30 +106,3 @@ def load_config(settings: Settings, create: bool = True) -> SmtpConfig:
     if security not in ("tls", "ssl"):
         raise ConfigError(f"SMTP_SECURITY must be 'tls' or 'ssl', got '{security}'")
     return SmtpConfig(values=values, path=path)
-
-
-def load_body(settings: Settings) -> tuple[str, str]:
-    """Return (html_body, plain_text_body). Plain text comes from email_plain.txt
-    if present, otherwise it is stripped from the HTML."""
-    p = settings.template_html
-    if not p.exists():
-        raise ConfigError(f"Email template not found at {p}.")
-    html = p.read_text(encoding="utf-8").strip()
-    if not html:
-        raise ConfigError(f"{p} is empty.")
-    tp = settings.template_plain
-    if tp.exists():
-        plain = tp.read_text(encoding="utf-8").strip()
-    else:
-        plain = html_to_text(html)
-    return html, plain
-
-
-def html_to_text(html: str) -> str:
-    text = re.sub(r"(?is)<(style|script|head)[^>]*>.*?</\1>", "", html)
-    text = re.sub(r"(?i)<br\s*/?>", "\n", text)
-    text = re.sub(r"(?i)</(p|div|li|h\d|tr)>", "\n\n", text)
-    text = re.sub(r"<[^>]+>", "", text)
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n\s*\n\s*(\n\s*)+", "\n\n", text)
-    return text.strip()

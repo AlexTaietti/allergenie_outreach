@@ -3,17 +3,37 @@
 {% block title %}Dashboard{% endblock %}
 {% block content %}
 <h1>Pipeline</h1>
+{% if not scored %}<div class="flash">No lead has been scored yet. <a href="{{ url_for('jobs') }}#qualify">Run “Qualify &amp; score”</a> to apply the disqualification rules and fit scores.</div>{% endif %}
+
 <section class="funnel">
-  <a class="stat" href="{{ url_for('restaurants', stage='all') }}"><b>{{ stats.listings|num }}</b><span>listings discovered</span></a>
-  <a class="stat" href="{{ url_for('restaurants') }}"><b>{{ stats.scraped|num }}</b><span>detail pages scraped</span><small>{{ stats.cities|num }} cities</small></a>
-  <a class="stat" href="{{ url_for('restaurants', email='none_with_website') }}"><b>{{ stats.with_website|num }}</b><span>have a website</span><small>{{ stats.websites_crawled|num }} crawled</small></a>
-  <a class="stat" href="{{ url_for('restaurants', email='has') }}"><b>{{ stats.with_email|num }}</b><span>have an email</span><small>{{ stats.unique_emails|num }} unique</small></a>
-  <a class="stat accent" href="{{ url_for('emails', status='pending') }}"><b>{{ stats.pending|num }}</b><span>ready to send</span></a>
-  <a class="stat good" href="{{ url_for('emails', status='sent', sort='sent') }}"><b>{{ stats.sent|num }}</b><span>emailed</span>{% if stats.failed %}<small class="bad">{{ stats.failed|num }} failed</small>{% endif %}</a>
+  <a class="stat" href="{{ url_for('restaurants', stage='all', sort='id') }}"><b>{{ stats.listings|num }}</b><span>listings discovered</span><small>{{ stats.scraped|num }} scraped</small></a>
+  {% for st in ['scored', 'email_found', 'drafted', 'approved', 'sent', 'followed_up', 'replied'] %}
+    <a class="stat {{ 'accent' if st in ('drafted', 'approved') }} {{ 'good' if st == 'replied' }}" href="{{ url_for('restaurants', state=st) }}">
+      <b>{{ states.get(st, 0)|num }}</b><span>{{ state_labels[st]|lower }}</span></a>
+  {% endfor %}
 </section>
+<p class="muted small">
+  {% for st in ['bounced', 'unsubscribed', 'disqualified', 'new'] %}
+    <a href="{{ url_for('restaurants', state=st) }}">{{ states.get(st, 0)|num }} {{ state_labels[st]|lower }}</a>{{ ' · ' if not loop.last }}
+  {% endfor %}
+</p>
 
 <div class="grid two">
   <section class="card">
+    <h2>Sending</h2>
+    {% if sending.paused %}<div class="flash error">{{ sending.paused }}</div>{% endif %}
+    <dl class="kv">
+      <dt>Today</dt><dd><b>{{ sending.today }}</b> of {{ sending.limit }} (daily limit, warm-up)</dd>
+      <dt>Now</dt><dd>{{ 'Open — ' if sending.open else 'Closed — ' }}{{ sending.why }}</dd>
+      <dt>Approved queue</dt><dd><a href="{{ url_for('review', status='approved') }}">{{ sending.approved }}</a></dd>
+      <dt>Bounces</dt><dd>{{ '%.1f'|format(sending.rate * 100) }}% ({{ sending.bounced }} of {{ sending.sent }})</dd>
+    </dl>
+    <p><a class="button" href="{{ url_for('review') }}">Open the review queue →</a></p>
+
+    <h2>Leads with email, by fit tier</h2>
+    {% for t in ['A', 'B', 'C'] %}
+      <a class="stat-inline" href="{{ url_for('restaurants', tier=t, email='has') }}"><b>{{ tiers.get(t, 0)|num }}</b> tier {{ t }}</a>
+    {% endfor %}
     <h2>Where emails came from</h2>
     {% set total = stats.email_sources.values()|sum %}
     {% for source, n in stats.email_sources.items() %}
@@ -23,40 +43,23 @@
         <span>{{ n|num }}</span>
       </div>
     {% else %}<p class="muted">No emails yet.</p>{% endfor %}
-    <h2>Verification</h2>
-    {% for status, n in stats.verification.items() %}
-      <a href="{{ url_for('emails', status=status) }}">{{ status_pill(status) }} {{ n|num }}</a>
-    {% else %}<p class="muted">Nothing verified yet. <a href="{{ url_for('jobs') }}#verify">Run the verifier</a>.</p>{% endfor %}
-    {% if stats.suppressed %}<p><a href="{{ url_for('emails', status='suppressed') }}">{{ stats.suppressed|num }} suppressed</a></p>{% endif %}
   </section>
 
   <section class="card">
-    <h2>Top cities</h2>
+    <h2>Why leads are disqualified</h2>
     <table class="compact">
-      <thead><tr><th>City</th><th class="num">Restaurants</th><th class="num">Email</th><th class="num">Sent</th></tr></thead>
-      <tbody>
-      {% for c in cities %}
-        <tr>
-          <td><a href="{{ url_for('restaurants', city=c.city) }}">{{ c.city }}</a></td>
-          <td class="num">{{ c.restaurants|num }}</td>
-          <td class="num"><a href="{{ url_for('restaurants', city=c.city, email='has') }}">{{ c.with_email|num }}</a></td>
-          <td class="num">{{ c.sent|num }}</td>
-        </tr>
-      {% endfor %}
-      </tbody>
+      {% for reason, n in reasons %}
+        <tr><td><a href="{{ url_for('restaurants', state='disqualified', reason=reason) }}">{{ reason }}</a></td><td class="num">{{ n|num }}</td></tr>
+      {% else %}<tr><td class="muted">Nothing disqualified yet.</td></tr>{% endfor %}
     </table>
-  </section>
-</div>
-
-<section class="card">
-  <h2>Recent jobs <a class="small-link" href="{{ url_for('jobs') }}">all jobs →</a></h2>
-  {% if jobs %}
+    <p class="muted small">Rules live in <code>config/outreach.toml</code> and <code>qualify.py</code>. Open a lead to include or exclude it by hand.</p>
+    <h2>Recent jobs <a class="small-link" href="{{ url_for('jobs') }}">all jobs →</a></h2>
     <table class="compact">
       {% for j in jobs %}
         <tr><td><a href="{{ url_for('job', job_id=j.id) }}">#{{ j.id }}</a></td><td>{{ j.kind }}</td>
             <td>{{ status_pill(j.status) }}</td><td class="muted">{{ j.started_at }} UTC</td></tr>
-      {% endfor %}
+      {% else %}<tr><td class="muted">No jobs yet.</td></tr>{% endfor %}
     </table>
-  {% else %}<p class="muted">No jobs started from the web UI yet.</p>{% endif %}
-</section>
+  </section>
+</div>
 {% endblock %}

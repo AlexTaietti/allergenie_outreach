@@ -1,195 +1,218 @@
 # Command reference
 
-Every command is `outreach <command>`. Run `outreach <command> --help` for the
-same information. Unknown or misspelled flags are an error.
+Every command is `outreach <command>`; `outreach <command> --help` shows the same
+flags. Unknown or misspelled flags are an error. Each command logs to the
+terminal and to `data/logs/<command>.log`.
 
-Global options (before the command):
+Global options (before the command): `--db PATH` (default `data/outreach.db`, or
+`$OUTREACH_DB`), `-v` / `--verbose`.
 
-| Flag | Description |
-|------|-------------|
-| `--db PATH` | Database file (default `data/outreach.db`, or `$OUTREACH_DB`) |
-| `-v`, `--verbose` | Debug logging |
-
-Each command logs to the terminal and to `data/logs/<command>.log`.
-
----
-
-## `outreach status`
-
-Counts at every stage: listings, scraped, with website, with email, crawled,
-Facebook visited, sent, failed, suppressed, and how many addresses are eligible
-to send.
-
-## `outreach import-legacy`
-
-One-off import of the pre-database files from `data/`.
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--data-dir DIR` | `data/` | Where the old files are |
-| `--csv PATH` | `data/foodyas_uk_restaurants.csv`, else `.csv.bak` | Restaurants CSV |
-| `--overwrite` | off | CSV values replace values already in the database |
-
-Imports: the restaurants CSV, `foodyas_listings_cache.json` (unscraped listings
-become stubs), `foodyas_progress.json`, `website_email_attempts.json`,
-`fb_email_attempts.json`, `email_status.json` and `email_verification.json`. The
-old files record no dates, so imported rows show "before migration" in the UI.
+Typical order: `scrape foodyas` → `scrape websites` → `scrape facebook` →
+`qualify` → `draft` → review in the web UI → `send` → `inbox`. Re-run `qualify`
+after any scrape or import.
 
 ---
 
-## `outreach scrape foodyas`
+## Data collection
 
-Two phases. **discover** walks the A–Z city index and every city's listing pages
-to find restaurants, which are stored as stubs. **details** scrapes the detail
-page of every stub. Both are resumable.
+### `outreach scrape foodyas`
+
+**discover** walks the A–Z city index and every city's listing pages (listings
+are stored as stubs). **details** scrapes each stub's detail page.
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--phase {all,discover,details}` | `all` | Which phase(s) to run |
-| `--city NAME` | all UK | Only this city (name as on foodyas.com, case-insensitive) |
+| `--city NAME` | all UK | Only this city (case-insensitive) |
 | `--limit N` | all | Stop after N detail pages |
-| `--refresh` | off | Re-walk the city index and listing pages to find new restaurants. Full discovery is otherwise done once. |
-| `--demo URL` | — | Scrape one restaurant page and print it; stores nothing. Useful for checking the selectors still work. |
+| `--refresh` | off | Re-walk the index to find restaurants added since full discovery |
+| `--demo URL` | — | Scrape one page and print it; stores nothing |
 
-The delay between requests is 2.5 s (`DELAY` in `scrapers/foodyas.py`).
+### `outreach scrape websites`
 
-## `outreach scrape websites`
+Ported from the tested `find_emails.py`. It visits the homepage plus up to 3
+same-host pages whose path looks like contact, get-in-touch, about, find-us,
+book, reserve, enquire, catering, events or privacy, with contact pages first.
+It extracts emails from `mailto:` links, Cloudflare `data-cfemail`,
+"name [at] domain [dot] co [dot] uk" spellings and a plain regex, and drops
+junk. It picks the best address (the site's own domain, then info@, hello@,
+contact@, bookings@ and so on) and keeps all the others.
 
-For each restaurant with a website and no email, crawl the site and collect
-emails and UK phone numbers. It fetches the homepage, then same-domain links with
-contact/about pages first, up to `--max-pages`. It falls back to Playwright for
-403s and JS-only pages, if Playwright is installed. When several restaurants
-share a website (chains), the site is crawled once and the result goes to all
-of them.
+It's polite: it respects robots.txt, sends an honest User-Agent, waits 0.5 s
+between requests to a site, times out after 12 s, caps pages at 1.5 MB and
+falls back to http. Each site gets a status: `found`, `no email on site`,
+`blocked by robots.txt` or `site unreachable`. While on the site it records fit
+signals (allergen info, several sites, street trading, events/catering, buffet,
+retail-only, third-party kitchen, an existing allergen filter, closure notices).
+Social and ordering links (Facebook, Linktree, Deliveroo, Uber Eats, Just Eat,
+OpenTable, Etsy, Wix editor links, youtu.be…) are never crawled. Best leads go
+first. A website shared by several listings is crawled once. If 10 sites in a
+row are unreachable, it stops without recording them (your network is probably
+down).
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--limit N` | all | Stop after N websites |
-| `--max-pages N` | 15 | Pages per site |
-| `--delay S` | 0 | Seconds between page fetches |
-| `--workers N` | 1 | Sites crawled in parallel |
+| `--workers N` | 8 | Sites crawled in parallel |
+| `--extra-pages N` | 3 | Contact/about pages per site besides the homepage |
+| `--delay S` | 0.5 | Seconds between requests to one site |
 | `--city NAME` | all | Only this city |
 | `--retry-failed` | off | Re-crawl sites that found nothing before |
-| `--fill-phones` | off | Target rows with a website but **no phone** instead. Only fills empty fields. |
-| `--test` | off | Dry run: print `name ⇥ website ⇥ emails ⇥ phones`, store nothing |
+| `--all` | off | Also crawl leads that already have an email, to read website fit signals |
+| `--fill-phones` | off | Target rows with a website but no phone |
+| `--test` | off | Dry run: print results, store nothing |
 
-If 10 sites in a row are unreachable, the crawler assumes your connection is
-down. It stops without marking those sites as crawled.
+### `outreach scrape facebook`
 
-## `outreach scrape facebook`
+Reads the email from each lead's Facebook About page in a real browser. Needs
+`pip install -e '.[browser]'` and `playwright install chromium`.
 
-For each scraped restaurant with a Facebook page id and no email, open
-`facebook.com/<id>/about` in a real browser and take the email. Needs
-`pip install -e '.[browser]'` and `playwright install chromium`, or use
-`scripts/start_fb_scraping.sh`, which installs them.
+Logged out, Facebook shows a login wall after roughly 45–50 page loads, so runs
+default to 40 pages at a slow, jittered pace. "This page isn't available at the
+moment" usually means rate limiting: it pauses and retries once, never records a
+miss, and stops after 3 in a row. "Log in to view this 18+ content" is recorded
+as age-gated (normal for venues serving alcohol, not a closure). Deleted or
+hidden pages are recorded and flagged for a manual check. A login wall stops the
+run (exit code 2). Respect Facebook's terms.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--delay S` | 5 | Seconds between pages. Keep it human-speed. |
-| `--limit N` | all | Stop after N pages |
+| `--limit N` | 40 | Pages this run |
+| `--delay S` | 10 | Seconds between pages, ±30% |
 | `--city NAME` | all | Only this city |
 | `--retry-failed` | off | Re-visit pages that had no email |
-| `--use-chrome` | off | Use your installed Chrome with your real profile (logged-in cookies). **Kills all running Chrome processes first.** |
+| `--use-chrome` | off | Use your installed Chrome with your logged-in profile. **Kills running Chrome first**, and risks that account being flagged. |
 
-If Facebook shows a login wall (rate limiting), it stops cleanly with exit code 2.
-Wait, then re-run (or try `--use-chrome`).
+### `outreach verify`
+
+MX lookup plus SMTP `RCPT TO` check for every unverified address. Sends nothing.
+Results: `valid`, `invalid`, `catch_all`, `no_mx`, `error`. Options: `--limit N`,
+`--retry-errors`, `--status`. Port 25 is blocked on many home ISPs.
 
 ---
 
-## `outreach verify`
+## Qualifying and drafting
 
-MX lookup plus SMTP `RCPT TO` handshake for every address not yet checked. Sends
-no email. Results are `valid`, `invalid`, `catch_all`, `no_mx` or `error`. The
-sender skips `invalid` and `no_mx`.
+### `outreach qualify`
+
+Runs over every scraped lead. It's idempotent and takes about 10 s for 51k rows.
+
+1. **Clean emails.** Removes placeholders (`example@email.co.uk`, `admin@gmail.com`),
+   platform, agency and press addresses (`justorderonline.co.uk`, `zpos.co.uk`,
+   `linktr.ee`, newspapers…), recruitment, press and privacy inboxes, and tracking
+   junk. Business domains on more than 5 rows with unrelated names are treated as
+   agencies and cleared. Addresses you set by hand are only flagged. Personal-looking
+   addresses (a gmail unrelated to the name) are **kept** and flagged.
+2. **Disqualify.** Chains and franchises: known chains, a business email domain on
+   more than 5 rows, the same name *and* website or email domain on more than 4
+   rows (so unrelated "Red Lion" pubs don't count), and `franchise@` addresses.
+   Also hotels, members' clubs, airport lounges, cinemas and theatres, festival
+   organisers, music venues without food, meal kits/meal prep/delivery platforms,
+   manufacturers and wholesalers, coffee roasters, shops with no menu, content
+   creators, buffets (including a buffet on their website), existing allergen-filter
+   users, pubs whose kitchen is run by a separate business, closed businesses, and
+   anything already contacted (matched on address, non-free email domain or
+   normalised name).
+3. **Score.**
+   - Text: base 3 for a food business (pubs only if they mention food); +3
+     free-from/allergies; +2 hidden-allergen cuisine; +2 street food, markets or
+     pop-ups; +2 several sites; +1 each for events/catering/hire, changing menus,
+     independent or family-run, vegan/vegetarian; −2 business email domain
+     doesn't match the name.
+   - Website: +2 no allergen info or only "ask staff"; +1 allergen data already
+     exists; +2 several sites; +1 street trading; +1 events; −8 competitor
+     filter; −5 retail only; −6 third-party kitchen; −2 buffet.
+   - Facebook: +2 posted within 3 months; 0 within 12 months; −2 older; −3
+     deleted or hidden.
+   - Tiers: A ≥ 9, B ≥ 6, otherwise C (set in `config/outreach.toml`).
+4. **Flag for review.** Personal-looking address, address shared by differently
+   named businesses, domain mismatch, deleted Facebook page, sensitive context, and
+   PECR business type (unknown, or a sole trader/partnership, which is never sent).
+
+### `outreach draft`
+
+Writes emails into the review queue. Sends nothing.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--limit N` | all | Verify at most N addresses |
-| `--retry-errors` | off | Re-check addresses that errored |
-| `--status` | — | Print counts and exit |
+| `--limit N` | 20 | Drafts to write, best fit first |
+| `--min-tier {A,B,C}` | B | Lowest tier |
+| `--city NAME` | — | Only this city |
+| `--followups` | — | Instead: the single follow-up for first emails sent 4+ days ago with no reply, bounce or opt-out (same thread, quoting the original) |
+| `--forms` | — | Instead: contact-form messages for good leads with no email (no subject or opt-out, ≤ 1,400 characters, link as plain text) |
 
-Outbound port 25 is blocked on many home ISPs, which makes everything come back
-as `error`. Run it from a server if that happens.
+Each business gets one draft. Leads sharing a business email domain or a name
+are skipped once one has a draft. Email structure: subject "Allergen info for
+{name}"; "Hi {name} team,"; "I run Allergenie, a digital allergen menu for
+{segment}." plus one allergen sentence for that cuisine; how it works;
+compliance and staff; up to 2 tailored lines; "I'd be happy to set it up for
+you." with the demo link; "Would you be open to a quick 15-minute call?"; then
+the opt-out line and signature. Half of the emails (`no_link_share`) have no
+link and offer a demo instead.
 
-## `outreach send`
-
-Send `config/email_template.html` to the next batch of eligible addresses. An
-address is eligible if it:
-
-- is on at least one restaurant, and none of its restaurants is *do not contact*
-- isn't suppressed
-- hasn't been sent to (failed sends are retried)
-- didn't verify as `invalid` or `no_mx` (override with `--include-invalid`)
-- looks like a real address (crawler junk such as `logo@2x.png` is skipped)
-
-Each address gets one email, however many restaurants share it. The message is
-`multipart/alternative`: the HTML plus a plain-text part from
-`config/email_plain.txt`, or generated from the HTML.
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--batch N` | 50 | Emails this run |
-| `--delay S` | 2 | Base seconds between sends, randomised to 50–150% |
-| `--filter-email TEXT` | — | Only addresses containing TEXT, e.g. `gmail.com` |
-| `--city NAME` | — | Only restaurants in this city |
-| `--include-invalid` | off | Also send to addresses that verified invalid / no MX |
-| `--dry-run` | off | List who would be emailed; send and record nothing |
-
-## `outreach send-test ADDRESS`
-
-Send one copy to ADDRESS. Nothing is recorded.
+The linter blocks approval on a price, "free"/"trial", more than one link, HTML
+or images, "keeps you compliant"/"required by law", or unfilled placeholders. It
+warns on specific nut names or flattery.
 
 ---
 
-## `outreach export csv` / `outreach export emails`
+## Sending
 
-| Command | Flags | Output |
-|---------|-------|--------|
-| `export csv` | `--out PATH` (default `data/restaurants_export.csv`), `--include-stubs` | Restaurants in the original CSV column order, plus `email_source, notes, do_not_contact, send_status, verification` |
-| `export emails` | `--out PATH` (default `data/emails.txt`), `--filter-email TEXT` | Unique addresses, one per line |
+### `outreach send`
 
-The web UI's **Export CSV** button exports whatever the Restaurants page is
-currently filtered to.
+Sends **approved** drafts only. Each email is plain text to a single recipient,
+sent from your mailbox with no tracking. It sends only in working hours on
+working days, at most `daily_limit` a day, spacing emails `min_gap_minutes`–
+`max_gap_minutes` apart, so leave the run going. It pauses if hard bounces
+exceed `max_bounce_rate`. Follow-ups thread onto the first email (`Re:`,
+`In-Reply-To`, `References`). Each draft is re-checked just before sending:
+suppressed, opted out, bounced, already emailed, do-not-contact, disqualified
+since, or a sole trader/partnership → blocked.
 
-## `outreach web`
+| Flag | Description |
+|------|-------------|
+| `--max N` | Stop after N emails this run |
+| `--dry-run` | Show what would be sent now; send nothing (no mailbox needed) |
+| `--ignore-hours` | Send outside working hours (not recommended) |
 
-| Flag | Default |
-|------|---------|
-| `--host` | `127.0.0.1` |
-| `--port` | `5000` |
-| `--debug` | off |
+### `outreach send-test ADDRESS [--draft ID]`
+
+Sends a draft (default: the newest) to ADDRESS with "[TEST]" in the subject.
+Nothing is recorded.
+
+### `outreach inbox [--days N]`
+
+Reads the mailbox over IMAP, read-only (nothing is marked as read). A hard bounce
+(5.x.x) is recorded as **bounced** and suppressed. A reply to one of our emails
+is recorded as **replied**. A reply asking to stop ("unsubscribe", "remove me",
+"not interested"…) is recorded as **unsubscribed** and suppressed immediately.
+Auto-replies and soft bounces are ignored. The first run looks back `--days`
+(default 30); after that it reads only new messages.
 
 ---
 
-## Files
+## Other commands
 
-| Path | What |
+| Command | |
+|---------|-|
+| `outreach status` | Counts at every stage, drafts, today's sends, bounce rate |
+| `outreach import-legacy [--data-dir DIR] [--csv PATH] [--overwrite]` | One-off import of the old files (see the README) |
+| `outreach export csv [--out PATH] [--include-stubs]` | Leads with scores, reasons, flags and outcomes |
+| `outreach export emails [--out PATH] [--filter-email TEXT]` | Unique addresses, one per line |
+| `outreach web [--host] [--port] [--debug]` | The web interface (localhost:5000) |
+
+---
+
+## Configuration
+
+| File | What |
 |------|------|
-| `data/outreach.db` | Everything: restaurants, attempts, verification, sends, suppressions, jobs |
-| `data/logs/*.log` | Per-command logs; `data/logs/jobs/<id>.log` for web jobs |
-| `config/smtp.txt` | SMTP credentials (gitignored). Template: `config/smtp.example.txt` |
-| `config/email_template.html` | Email body (editable in the web UI) |
-| `config/email_plain.txt` | Optional hand-written plain-text version |
+| `config/outreach.toml` | Product (demo link; price kept out of emails), sender, sending limits and hours, qualification rules (known chains, competitor markers, thresholds), tiers |
+| `config/smtp.txt` | Mailbox credentials (gitignored). Template: `config/smtp.example.txt`. SMTP for sending, IMAP for `inbox` |
+| `data/outreach.db` | Everything else |
 
-`config/smtp.txt` keys: `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY` (`tls`/`ssl`),
-`SMTP_USER`, `SMTP_PASS`, `FROM_NAME`, `FROM_EMAIL`, `SUBJECT`, and optionally
-`UNSUBSCRIBE_EMAIL` for the `List-Unsubscribe` header (defaults to `FROM_EMAIL`).
+### Warm-up
 
-## Recipes
-
-```bash
-# A new city, end to end
-outreach scrape foodyas --city Bristol
-outreach scrape websites --city Bristol --workers 4
-outreach scrape facebook --city Bristol
-outreach verify
-outreach send-test you@example.com
-outreach send --city Bristol --batch 50 --dry-run
-outreach send --city Bristol --batch 50
-
-# Look for restaurants added to Foodyas since the last full discovery
-outreach scrape foodyas --phase discover --refresh
-
-# Inspect the database directly
-sqlite3 data/outreach.db "SELECT city, COUNT(*) FROM restaurants WHERE email != '' GROUP BY city"
-```
+Raise `daily_limit` in `config/outreach.toml` gradually: 5–10 a day in weeks 1–2,
+10–20 in weeks 3–4 (if replies come in and bounces stay low), then 20–40. Stay
+at or below about 50 per mailbox, and add a separate sending domain to scale.

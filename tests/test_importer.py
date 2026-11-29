@@ -68,3 +68,45 @@ def test_import_is_idempotent_and_keeps_edits(conn, tmp_path):
     assert conn.execute("SELECT email FROM restaurants WHERE name = 'Venue'").fetchone()[0] == "edited@venue.com"
     import_legacy(conn, d, overwrite=True)
     assert conn.execute("SELECT email FROM restaurants WHERE name = 'Venue'").fetchone()[0] == "fb@venue.com"
+
+
+def test_import_hand_built_columns_and_find_emails(conn, tmp_path):
+    d = tmp_path / "legacy"
+    d.mkdir()
+    fields = FIELDS + ["message", "fit_score", "social_activity", "last_post", "web_findings",
+                       "found_email", "all_emails_found", "crawl_status"]
+    rows = [
+        {"name": "Sent Already", "foodyas_url": url(111111111), "restaurant_id": "111111111",
+         "email": "a@sent.co.uk", "contacted": "2025-10-02"},
+        {"name": "Has Message", "foodyas_url": url(222222222), "restaurant_id": "222222222",
+         "email": "hi@msg.co.uk", "message": "Subject: Allergen info for Has Message\nHi Has Message team,\n\nBody",
+         "social_activity": "last post 2 weeks ago", "last_post": "2026-11-01", "web_findings": "allergen PDF"},
+        {"name": "Found By Crawler", "foodyas_url": url(333333333), "restaurant_id": "333333333",
+         "website": "https://crawler.co.uk", "found_email": "info@crawler.co.uk",
+         "all_emails_found": "info@crawler.co.uk; chef@crawler.co.uk", "crawl_status": "found"},
+    ]
+    with open(d / "foodyas_uk_restaurants.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r.get(k, "") for k in fields})
+    (d / "find_emails_progress.jsonl").write_text(
+        json.dumps({"site": "https://crawler.co.uk", "found_email": "info@crawler.co.uk", "found_on":
+                    "https://crawler.co.uk/contact", "all_emails_found": "info@crawler.co.uk; chef@crawler.co.uk",
+                    "status": "found"}) + "\nnot json\n")
+    report = import_legacy(conn, d)
+    assert report["contacted"] == 1 and report["messages_to_drafts"] == 1 and report["found_emails"] == 1
+    assert report["find_emails_sites"] == 1
+
+    by_name = {r["name"]: r for r in conn.execute("SELECT * FROM restaurants")}
+    assert by_name["Sent Already"]["contacted"] == "2025-10-02"
+    assert by_name["Has Message"]["last_post"] == "2026-11-01"
+    assert "Website (CSV): allergen PDF" in by_name["Has Message"]["notes"]
+    assert (by_name["Found By Crawler"]["email"], by_name["Found By Crawler"]["email_source"]) == ("info@crawler.co.uk", "website")
+    draft = conn.execute("SELECT * FROM drafts").fetchone()
+    assert (draft["subject"], draft["status"]) == ("Allergen info for Has Message", "draft")
+    attempt = conn.execute("SELECT * FROM website_attempts WHERE url_key = 'crawler.co.uk'").fetchone()
+    assert attempt["found_on"] == "https://crawler.co.uk/contact" and json.loads(attempt["emails"]) == [
+        "info@crawler.co.uk", "chef@crawler.co.uk"]
+    import_legacy(conn, d)  # idempotent
+    assert conn.execute("SELECT COUNT(*) FROM drafts").fetchone()[0] == 1

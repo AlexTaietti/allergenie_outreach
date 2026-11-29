@@ -66,3 +66,28 @@
     poll();
   }
 })();
+
+// Copy buttons (drafts, contact-form messages, briefs for a Claude chat).
+document.addEventListener("click", function (e) {
+  const btn = e.target.closest("[data-copy]");
+  if (!btn) return;
+  const el = document.getElementById(btn.dataset.copy);
+  const done = function () {
+    const label = btn.textContent;
+    btn.textContent = "Copied ✓";
+    setTimeout(function () { btn.textContent = label; }, 1500);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(el.value).then(done);
+  } else {
+    el.classList.remove("hidden"); el.select(); document.execCommand("copy"); el.classList.add("hidden"); done();
+  }
+});
+
+// Character counts (contact forms are limited to ~1,400 characters).
+document.querySelectorAll("[data-count-for]").forEach(function (span) {
+  const ta = document.getElementById(span.dataset.countFor);
+  const update = function () { span.textContent = ta.value.length + " characters"; };
+  ta.addEventListener("input", update);
+  update();
+});

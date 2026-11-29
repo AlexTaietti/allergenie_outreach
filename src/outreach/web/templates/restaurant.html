@@ -3,58 +3,123 @@
 {% block title %}{{ r.name }}{% endblock %}
 {% block content %}
 <p><a href="{{ request.referrer if request.referrer and '/restaurants' in request.referrer and request.referrer != request.url else url_for('restaurants') }}">← Back</a></p>
-<h1>{{ r.name or '(no name)' }} <span class="muted">{{ r.city }}</span></h1>
+<h1>{{ r.name or '(no name)' }} <span class="muted">{{ r.city }}</span>
+  {% if r.final_score is not none %}<span class="tier t{{ r.fit_tier }}">{{ r.fit_tier }} · {{ r.final_score }}</span>{% endif %}
+  {{ status_pill(r.state) }}</h1>
 <p class="links">
   {% if r.foodyas_url %}<a href="{{ r.foodyas_url }}" target="_blank" rel="noopener noreferrer">Foodyas</a>{% endif %}
-  {% if r.restaurant_id %}<a href="https://www.facebook.com/{{ r.restaurant_id }}/about" target="_blank" rel="noopener noreferrer">Facebook About</a>{% endif %}
+  {% if r.restaurant_id %}<a href="https://www.facebook.com/{{ r.restaurant_id }}" target="_blank" rel="noopener noreferrer">Facebook</a>{% endif %}
   {% if r.website %}<a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">Website</a>{% endif %}
   {% if r.instagram %}<a href="{{ r.instagram }}" target="_blank" rel="noopener noreferrer">Instagram</a>{% endif %}
-  <span class="muted">{{ 'Scraped ' ~ (r.detail_scraped_at|when) if r.detail_scraped_at is not none else 'Listing only — detail page not scraped yet' }} · updated {{ r.updated_at }} UTC</span>
+  <span class="muted">{{ 'Scraped ' ~ (r.detail_scraped_at|when) if r.detail_scraped_at is not none else 'Listing only — detail page not scraped yet' }}</span>
 </p>
 
 <div class="grid two">
-  <form method="post" class="card edit">
-    {{ csrf() }}
-    <h2>Details</h2>
-    {% for f in fields %}
-      <label>{{ f|replace('_', ' ')|capitalize }}
-        {% if f in ('description', 'notes', 'opening_hours') %}
-          <textarea name="{{ f }}" rows="{{ 4 if f != 'opening_hours' else 2 }}">{{ r[f] }}</textarea>
-        {% else %}
-          <input name="{{ f }}" value="{{ r[f] }}" {% if f == 'email' %}type="email"{% endif %}>
-        {% endif %}
+  <div>
+    <section class="card">
+      <h2>Qualification</h2>
+      {% if r.state == 'disqualified' %}
+        <div class="flash error">Disqualified: {{ r.disqualified or 'excluded by hand' }}</div>
+      {% endif %}
+      <form method="post" action="{{ url_for('restaurant_manual', pk=r.id) }}" class="inline">
+        {{ csrf() }}
+        {% if r.manual_status != 'include' %}<button name="manual_status" value="include" class="small">Include despite the rules</button>{% endif %}
+        {% if r.manual_status != 'exclude' %}<button name="manual_status" value="exclude" class="small danger">Exclude</button>{% endif %}
+        {% if r.manual_status %}<button name="manual_status" value="" class="small">Back to automatic ({{ r.manual_status }}d by hand)</button>{% endif %}
+      </form>
+      {% set flags = r.flags|fromjson %}
+      {% if flags %}
+        <h3>Check before emailing</h3>
+        <ul class="plain flags">{% for f in flags %}<li>⚑ {{ f }}</li>{% endfor %}</ul>
+      {% endif %}
+      <h3>Score {% if r.final_score is not none %}{{ r.final_score }} = text {{ r.fit_score }}{% if r.web_score is not none %} + website {{ r.web_score }}{% endif %} + social {{ r.social_score }}{% endif %}</h3>
+      <ul class="plain">{% for reason in r.fit_reasons|fromjson %}<li>{{ reason }}</li>{% else %}<li class="muted">Not scored yet — run “Qualify &amp; score”.</li>{% endfor %}</ul>
+      {% if same_name %}
+        <h3>Same name elsewhere</h3>
+        <ul class="plain">{% for s in same_name %}<li><a href="{{ url_for('restaurant', pk=s.id) }}">{{ s.name }}</a> <span class="muted">{{ s.city }} {{ s.email }}</span></li>{% endfor %}</ul>
+      {% endif %}
+    </section>
+
+    <form method="post" class="card edit">
+      {{ csrf() }}
+      <h2>Review details</h2>
+      <label>Business type (PECR)
+        <select name="business_type">{% for t in business_types %}<option value="{{ t }}" {{ 'selected' if r.business_type == t }}>{{ t|replace('_', ' ') }}</option>{% endfor %}</select>
       </label>
-      {% if f == 'email' and r.email_source %}<p class="muted small">Source: {{ r.email_source }}</p>{% endif %}
-    {% endfor %}
-    <label class="check"><input type="checkbox" name="do_not_contact" {{ 'checked' if r.do_not_contact }}> Do not contact</label>
-    <button type="submit" class="primary">Save</button>
-  </form>
+      <p class="muted small">Limited companies can get cold B2B email with an easy opt-out. Sole traders and partnerships generally need prior consent, so they're never sent.</p>
+      <label>Facebook activity
+        <select name="social_status">{% for s in social_statuses %}<option value="{{ s }}" {{ 'selected' if r.social_status == s }}>{{ (s or 'unknown')|replace('_', ' ') }}</option>{% endfor %}</select>
+      </label>
+      <label>Last post (date) <input name="last_post" value="{{ r.last_post }}" placeholder="2026-09-14 — sets activity automatically"></label>
+      <label>Sensitive context <input name="sensitive_note" value="{{ r.sensitive_note }}" placeholder="e.g. latest post is a tribute to a co-owner"></label>
+      <label>Contact first name <input name="contact_name" value="{{ r.contact_name }}" placeholder="Greets them by name instead of “team”"></label>
+      <label class="check"><input type="checkbox" name="do_not_contact" {{ 'checked' if r.do_not_contact }}> Do not contact</label>
+      <h2>Details</h2>
+      {% for f in fields if f != 'contact_name' %}
+        <label>{{ f|replace('_', ' ')|capitalize }}
+          {% if f in ('description', 'notes', 'opening_hours') %}
+            <textarea name="{{ f }}" rows="{{ 4 if f != 'opening_hours' else 2 }}">{{ r[f] }}</textarea>
+          {% else %}
+            <input name="{{ f }}" value="{{ r[f] }}" {% if f == 'email' %}type="email"{% endif %}>
+          {% endif %}
+        </label>
+        {% if f == 'email' and r.email_source %}<p class="muted small">Source: {{ r.email_source }}</p>{% endif %}
+      {% endfor %}
+      <button type="submit" class="primary">Save &amp; re-score</button>
+    </form>
+  </div>
 
   <div>
     <section class="card">
-      <h2>Email</h2>
+      <h2>Outreach</h2>
       {% if r.email %}
-        <p><b>{{ r.email }}</b> {{ status_pill(send.status if send) }} {{ status_pill(verification.status if verification) }}
+        <p><b>{{ r.email }}</b> {{ status_pill(send.status if send) }} {{ status_pill(send.outcome if send) }} {{ status_pill(verification.status if verification) }}
           {% if suppressed %}<span class="pill bad">suppressed</span>{% endif %}</p>
-        {% if send %}<p class="muted">{{ 'Sent' if send.status == 'sent' else 'Last attempt' }} {{ send.updated_at|when }} · {{ send.attempts }} attempt(s){% if send.last_error %} · {{ send.last_error }}{% endif %}</p>{% endif %}
-        {% if verification %}<p class="muted">Verified {{ verification.checked_at|when }}: {{ verification.detail }}</p>{% endif %}
-        {{ email_actions(r.email, suppressed, request.path) }}
-        {% if shared %}
-          <h3>Also used by {{ shared|length }}{{ '+' if shared|length == 50 }} other restaurant(s)</h3>
-          <ul class="plain">{% for s in shared %}<li><a href="{{ url_for('restaurant', pk=s.id) }}">{{ s.name }}</a> <span class="muted">{{ s.city }}</span></li>{% endfor %}</ul>
-        {% endif %}
+        {% if send and send.status %}<p class="muted">{{ 'Sent' if send.status == 'sent' else 'Last attempt' }} {{ send.updated_at|when }}{% if send.last_error %} · {{ send.last_error }}{% endif %}{% if send.outcome %} · {{ send.outcome }} {{ send.outcome_at|when }}{% endif %}</p>{% endif %}
+        <form method="post" action="{{ url_for('restaurant_outcome', pk=r.id) }}" class="inline">
+          {{ csrf() }}<span class="muted small">Mark:</span>
+          <button name="outcome" value="replied" class="small">Replied</button>
+          <button name="outcome" value="bounced" class="small">Bounced</button>
+          <button name="outcome" value="unsubscribed" class="small danger" data-confirm="Suppress {{ r.email }} for good?">Opted out</button>
+          {% if send and send.outcome %}<button name="outcome" value="clear" class="small">Clear</button>{% endif %}
+        </form>
+        <p>{{ email_actions(r.email, suppressed, request.path) }}</p>
       {% else %}
         <p class="muted">No email yet.</p>
+      {% endif %}
+      <h3>Drafts</h3>
+      <ul class="plain">
+        {% for d in drafts %}
+          <li><a href="{{ url_for('review', status=d.status) }}#d{{ d.id }}">#{{ d.id }} {{ d.kind }}</a> {{ status_pill(d.status) }}
+            <span class="muted small">{{ d.subject }} {{ d.sent_at|when if d.sent_at }}</span>{% if d.error %} <span class="muted small">— {{ d.error }}</span>{% endif %}</li>
+        {% else %}<li class="muted">None.</li>{% endfor %}
+      </ul>
+      <form method="post" action="{{ url_for('restaurant_draft', pk=r.id) }}" class="inline">
+        {{ csrf() }}
+        {% if r.email %}<button name="kind" value="initial" class="small">Draft email</button>{% endif %}
+        {% if r.website %}<button name="kind" value="form" class="small">Draft contact-form message</button>{% endif %}
+      </form>
+      {% if shared %}
+        <h3>Same address on {{ shared|length }}{{ '+' if shared|length == 50 }} other lead(s)</h3>
+        <ul class="plain">{% for s in shared %}<li><a href="{{ url_for('restaurant', pk=s.id) }}">{{ s.name }}</a> <span class="muted">{{ s.city }}</span></li>{% endfor %}</ul>
       {% endif %}
     </section>
 
     <section class="card">
-      <h2>Enrichment history</h2>
-      <h3>Website crawl</h3>
+      <h2>Website</h2>
       {% if web_attempt %}
-        <p class="muted">Crawled {{ web_attempt.attempted_at|when }}.</p>
+        <p>{% if web_attempt.status %}{{ status_pill('ok' if web_attempt.status == 'found' else 'warn') }}{% endif %} {{ web_attempt.status or 'crawled' }} <span class="muted small">· {{ web_attempt.attempted_at|when }}</span></p>
+        {% set f = web_attempt.findings|fromjson if web_attempt.findings != '{}' else {} %}
+        {% if f %}
+          <ul class="plain small">
+            <li>Allergen info: <b>{{ {'none': 'none online', 'ask_staff': 'only “ask staff”', 'data': 'allergen data exists', 'mentioned': 'mentioned'}.get(f.allergen, f.allergen) }}</b></li>
+            {% for k, label in [('multi_site', 'Several sites'), ('street', 'Street trading'), ('events', 'Events / catering'), ('buffet', 'Buffet'), ('retail_only', 'Retail only'), ('third_party_kitchen', 'Third-party kitchen'), ('closed', 'Closure notice')] if f.get(k) %}
+              <li>{{ label }}</li>{% endfor %}
+            {% if f.competitor %}<li class="bad">Allergen filter already: “{{ f.competitor }}”</li>{% endif %}
+          </ul>
+        {% endif %}
         {% if candidates %}
-          <p>Emails the crawler kept:</p>
+          <p>Addresses found{% if web_attempt.found_on %} (best on <a href="{{ web_attempt.found_on }}" target="_blank" rel="noopener noreferrer">this page</a>){% endif %}:</p>
           <ul class="plain">
           {% for c in candidates %}
             <li>{{ c }}
@@ -66,15 +131,13 @@
             </li>
           {% endfor %}
           </ul>
-        {% else %}<p class="muted">No emails found on the site.</p>{% endif %}
-        {% set phones = web_attempt.phones|fromjson %}
-        {% if phones %}<p class="muted">Phones found: {{ phones|join(', ') }}</p>{% endif %}
+        {% endif %}
       {% elif r.website %}<p class="muted">Not crawled yet.</p>
       {% else %}<p class="muted">No website.</p>{% endif %}
 
-      <h3>Facebook</h3>
+      <h2>Facebook</h2>
       {% if fb_attempt %}
-        <p class="muted">Visited {{ fb_attempt.attempted_at|when }} — {{ fb_attempt.email or 'no email found' }}</p>
+        <p class="muted">{{ (fb_attempt.status or ('found' if fb_attempt.email else 'no email'))|replace('_', ' ') }} · {{ fb_attempt.attempted_at|when }}{% if fb_attempt.email %} — {{ fb_attempt.email }}{% endif %}</p>
         {% if fb_attempt.email and fb_attempt.email != r.email %}
           <form method="post" action="{{ url_for('restaurant_set_email', pk=r.id) }}" class="inline">
             {{ csrf() }}<input type="hidden" name="email" value="{{ fb_attempt.email }}"><button class="small">Use {{ fb_attempt.email }}</button>

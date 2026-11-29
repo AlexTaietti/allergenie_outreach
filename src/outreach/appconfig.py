@@ -1,0 +1,96 @@
+"""Business settings from config/outreach.toml (product, sender, sending limits, rules)."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Product:
+    name: str = "Allergenie"
+    site: str = "allergenie.co.uk"
+    demo_url: str = "https://allergenie.co.uk/menu/guest/14"
+    monthly_price: str = ""
+    plan_limits: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Sender:
+    name: str = "Alex Taietti"
+    title: str = "Founder, Allergenie"
+    email: str = "alex@allergenie.co.uk"
+
+
+@dataclass(frozen=True)
+class Sending:
+    daily_limit: int = 8
+    timezone: str = "Europe/London"
+    working_days: tuple[int, ...] = (1, 2, 3, 4, 5)
+    working_hours: tuple[str, str] = ("09:30", "17:00")
+    min_gap_minutes: float = 12
+    max_gap_minutes: float = 35
+    max_bounce_rate: float = 0.025
+    min_sends_for_bounce_check: int = 40
+    followup_after_days: tuple[int, int] = (4, 7)
+    no_link_share: float = 0.5
+
+
+@dataclass(frozen=True)
+class Qualify:
+    chain_domain_rows: int = 5
+    chain_name_rows: int = 4
+    known_chains: tuple[str, ...] = ()
+    competitor_markers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    product: Product = field(default_factory=Product)
+    sender: Sender = field(default_factory=Sender)
+    sending: Sending = field(default_factory=Sending)
+    qualify: Qualify = field(default_factory=Qualify)
+    tiers: dict = field(default_factory=lambda: {"A": 9, "B": 6})
+
+    def tier(self, score: int | None) -> str:
+        if score is None:
+            return ""
+        if score >= self.tiers.get("A", 9):
+            return "A"
+        if score >= self.tiers.get("B", 6):
+            return "B"
+        return "C"
+
+
+def _section(cls, data: dict):
+    known = {f for f in cls.__dataclass_fields__}
+    kwargs = {}
+    for k, v in data.items():
+        if k in known:
+            kwargs[k] = tuple(v) if isinstance(v, list) else v
+    return cls(**kwargs)
+
+
+def parse(data: dict) -> AppConfig:
+    return AppConfig(
+        product=_section(Product, data.get("product", {})),
+        sender=_section(Sender, data.get("sender", {})),
+        sending=_section(Sending, data.get("sending", {})),
+        qualify=_section(Qualify, data.get("qualify", {})),
+        tiers=data.get("tiers", {"A": 9, "B": 6}),
+    )
+
+
+@lru_cache(maxsize=8)
+def _load(path: str, mtime: float) -> AppConfig:
+    with open(path, "rb") as f:
+        return parse(tomllib.load(f))
+
+
+def load(path: Path) -> AppConfig:
+    """Load (and cache until the file changes). Missing file → defaults."""
+    if not path.exists():
+        return AppConfig()
+    return _load(str(path), path.stat().st_mtime)

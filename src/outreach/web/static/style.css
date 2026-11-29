@@ -118,3 +118,29 @@ pre.log { background: #0e1116; color: #d6dae3; font-family: var(--mono); font-si
   .topbar { padding: 0 12px; gap: 12px; }
   main { padding: 14px 12px 40px; }
 }
+
+/* Fit tiers, review queue */
+.tier { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: var(--bg); color: var(--muted); vertical-align: middle; }
+.tier.tA { background: var(--good-soft); color: var(--good); }
+.tier.tB { background: var(--accent-soft); color: var(--accent); }
+.stat-inline { display: inline-block; margin: 0 18px 10px 0; color: var(--text); }
+.stat-inline b { font-size: 20px; margin-right: 4px; }
+.review-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.review-layout aside { position: sticky; top: 68px; }
+@media (max-width: 1000px) { .review-layout { grid-template-columns: 1fr; } .review-layout aside { position: static; } }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 4px; }
+.tabs a { padding: 6px 12px; border-radius: 6px; color: var(--muted); }
+.tabs a.active { background: var(--accent-soft); color: var(--accent); }
+.tabs select { margin-left: auto; }
+.draft header { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.draft textarea { font-family: var(--mono); font-size: 13px; line-height: 1.5; resize: vertical; }
+.draft label { margin-bottom: 8px; }
+.draft .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.draft details { margin: 6px 0 10px; }
+ul.flags li { color: var(--warn); font-size: 13px; }
+ul.flags li.bad, .bad { color: var(--bad); }
+pre.email { white-space: pre-wrap; font-family: inherit; background: var(--bg); padding: 12px; border-radius: 6px; margin: 0; }
+button[disabled] { opacity: .5; cursor: not-allowed; }
+.pill.draft, .pill.drafted, .pill.email_found, .pill.scored { background: var(--accent-soft); color: var(--accent); }
+.pill.approved, .pill.replied, .pill.followed_up { background: var(--good-soft); color: var(--good); }
+.pill.blocked, .pill.rejected, .pill.disqualified, .pill.unsubscribed, .pill.bounced { background: var(--bad-soft); color: var(--bad); }

@@ -7,7 +7,7 @@ name = "allergenie-outreach"
 version = "0.2.0"
 description = "UK restaurant data pipeline: scrape listings, find contact emails, send outreach."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "requests>=2.31",
     "beautifulsoup4>=4.12",

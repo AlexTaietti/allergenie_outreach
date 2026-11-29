@@ -1,14 +1,17 @@
-"""Send the outreach email to every eligible address, in batches.
+"""Send approved drafts — and only approved drafts — safely.
 
-An address is eligible when it:
-  * is on at least one restaurant not marked do-not-contact,
-  * is not in the suppression list,
-  * has not already been sent to (failed sends are retried),
-  * did not verify as `invalid` / `no_mx` (unless include_invalid=True),
-  * looks like a real address (not crawler junk such as `a.@b.js`).
-
-Each address is emailed once, however many restaurants share it. Every outcome
-is written to `email_sends` immediately, so an interrupted batch never re-sends.
+  * one recipient per email, plain text, no tracking pixels, from your real mailbox
+  * only in working hours on working days (config/outreach.toml [sending])
+  * at most `daily_limit` per day (warm-up: 5–10/day for two weeks, then 10–20, 20–40)
+  * spread through the day: a random 12–35 minute gap between emails, so a run is
+    meant to be left going (stop it any time; nothing is lost)
+  * pauses entirely if hard bounces exceed ~2.5% of sends
+  * follow-ups go in the same thread (Re: subject, In-Reply-To/References), only
+    after the configured number of days and only if there's been no reply/bounce/opt-out
+  * re-checks every draft right before sending: suppressed, opted out, bounced,
+    already emailed, do-not-contact, disqualified since, or a sole trader/partnership
+    (PECR) → blocked instead of sent
+Every send is logged with a timestamp in `drafts` and `email_sends`.
 """
 
 from __future__ import annotations
@@ -19,62 +22,103 @@ import smtplib
 import sqlite3
 import time
 import uuid
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from email.utils import formataddr, formatdate
+from zoneinfo import ZoneInfo
 
 from outreach import db
+from outreach.appconfig import AppConfig
 from outreach.mailer.config import SmtpConfig
 
 log = logging.getLogger("outreach.sender")
 
-DEFAULT_DELAY = 2.0
-DEFAULT_BATCH = 50
-BAD_VERIFICATION = ("invalid", "no_mx")
+
+# ── Limits ────────────────────────────────────────────────────────────────────
+
+def _parse_utc(ts: str) -> datetime:
+    return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
 
 
-def eligible_sql(*, include_invalid: bool = False, email_filter: str | None = None,
-                 city: str | None = None) -> tuple[str, list]:
-    """SQL selecting (email, name, city, restaurant_pk) — one row per address."""
-    where = [
-        "r.email != ''",
-        "plausible_email(r.email)",
-        "r.do_not_contact = 0",
-        "r.email NOT IN (SELECT email FROM suppressions)",
-        "r.email NOT IN (SELECT email FROM email_sends WHERE status = 'sent')",
-    ]
-    params: list = []
-    if not include_invalid:
-        where.append("r.email NOT IN (SELECT email FROM email_verifications "
-                     f"WHERE status IN ({', '.join('?' * len(BAD_VERIFICATION))}))")
-        params.extend(BAD_VERIFICATION)
-    if email_filter:
-        where.append("instr(r.email, ?) > 0")
-        params.append(email_filter.lower().strip())
-    if city:
-        where.append("r.city = ? COLLATE NOCASE")
-        params.append(city)
-    sql = (
-        "SELECT r.email, MIN(r.id) AS restaurant_pk, r.name, r.city "
-        "FROM restaurants r WHERE " + " AND ".join(where) + " "
-        # An address on a do-not-contact row is excluded everywhere.
-        "AND r.email NOT IN (SELECT email FROM restaurants WHERE do_not_contact = 1 AND email != '') "
-        "GROUP BY r.email ORDER BY MIN(r.id)"
-    )
-    return sql, params
+def local_now(cfg: AppConfig, now: datetime | None = None) -> datetime:
+    return (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(cfg.sending.timezone))
 
 
-def pending(conn: sqlite3.Connection, limit: int | None = None, **filters) -> list[sqlite3.Row]:
-    sql, params = eligible_sql(**filters)
-    if limit:
-        sql += " LIMIT ?"
-        params.append(limit)
-    return conn.execute(sql, params).fetchall()
+def window(cfg: AppConfig, now: datetime | None = None) -> tuple[bool, str]:
+    """Is it working hours? Returns (open, explanation)."""
+    t = local_now(cfg, now)
+    start, end = cfg.sending.working_hours
+    if t.isoweekday() not in cfg.sending.working_days:
+        return False, f"not a working day ({t:%A})"
+    if not (start <= t.strftime("%H:%M") < end):
+        return False, f"outside working hours ({start}–{end} {cfg.sending.timezone}, now {t:%H:%M})"
+    return True, f"working hours until {end}"
 
 
-def count_pending(conn: sqlite3.Connection, **filters) -> int:
-    sql, params = eligible_sql(**filters)
-    return conn.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
+def sent_today(conn: sqlite3.Connection, cfg: AppConfig, now: datetime | None = None) -> int:
+    today = local_now(cfg, now).date()
+    rows = conn.execute("SELECT sent_at FROM drafts WHERE status = 'sent' AND kind != 'form' AND sent_at IS NOT NULL "
+                        "AND sent_at >= datetime('now', '-2 days')").fetchall()
+    return sum(1 for (ts,) in rows if local_now(cfg, _parse_utc(ts)).date() == today)
+
+
+def bounce_stats(conn: sqlite3.Connection) -> tuple[int, int, float]:
+    """(bounced, sent, rate) over emails sent from the review queue."""
+    sent, bounced = conn.execute(
+        "SELECT COUNT(*), SUM(s.outcome = 'bounced') FROM drafts d "
+        "LEFT JOIN email_sends s ON s.email = d.email WHERE d.status = 'sent' AND d.kind = 'initial'").fetchone()
+    sent, bounced = sent or 0, bounced or 0
+    return bounced, sent, (bounced / sent if sent else 0.0)
+
+
+def bounce_pause(conn: sqlite3.Connection, cfg: AppConfig) -> str:
+    bounced, sent, rate = bounce_stats(conn)
+    if sent >= cfg.sending.min_sends_for_bounce_check and rate > cfg.sending.max_bounce_rate:
+        return (f"bounce rate is {rate:.1%} ({bounced}/{sent}), above {cfg.sending.max_bounce_rate:.1%} — "
+                "sending is paused. Verify addresses and clean the list before continuing.")
+    return ""
+
+
+# ── Queue ─────────────────────────────────────────────────────────────────────
+
+def queue(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Approved emails, oldest approval first."""
+    return conn.execute("SELECT * FROM drafts WHERE status = 'approved' AND kind != 'form' "
+                        "ORDER BY kind = 'followup' DESC, approved_at, id").fetchall()
+
+
+def problem_with(conn: sqlite3.Connection, draft: sqlite3.Row, cfg: AppConfig,
+                 now: datetime | None = None) -> str:
+    """Last check before sending. '' = OK to send now; otherwise why not."""
+    email = draft["email"]
+    lead = db.get_restaurant(conn, draft["restaurant_id"])
+    if not email:
+        return "no address"
+    if conn.execute("SELECT 1 FROM suppressions WHERE email = ?", (email,)).fetchone():
+        return "address is suppressed"
+    outcome = conn.execute("SELECT outcome FROM email_sends WHERE email = ? AND outcome != ''", (email,)).fetchone()
+    if outcome:
+        return f"address already {outcome['outcome']}"
+    if lead["business_type"] in ("sole_trader", "partnership"):
+        return "sole trader/partnership: PECR needs prior consent"
+    if lead["do_not_contact"] or conn.execute(
+            "SELECT 1 FROM restaurants WHERE email = ? AND do_not_contact = 1", (email,)).fetchone():
+        return "marked do not contact"
+    if draft["kind"] == "initial":
+        if conn.execute("SELECT 1 FROM email_sends WHERE email = ? AND status = 'sent'", (email,)).fetchone():
+            return "already emailed"
+        if lead["manual_status"] == "exclude" or (lead["disqualified"] and lead["manual_status"] != "include"):
+            return f"disqualified: {lead['disqualified'] or 'excluded by hand'}"
+    else:
+        parent = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft["parent_id"],)).fetchone()
+        if not parent or parent["status"] != "sent" or not parent["message_id"]:
+            return "first email wasn't sent"
+        due = _parse_utc(parent["sent_at"]) + timedelta(days=cfg.sending.followup_after_days[0])
+        if (now or datetime.now(timezone.utc)) < due:
+            return f"WAIT:follow-up not due until {local_now(cfg, due):%a %d %b}"
+        if conn.execute("SELECT 1 FROM drafts WHERE parent_id = ? AND status = 'sent'", (parent["id"],)).fetchone():
+            return "follow-up already sent"
+    return ""
 
 
 # ── SMTP ──────────────────────────────────────────────────────────────────────
@@ -84,41 +128,42 @@ def make_smtp(config: SmtpConfig) -> smtplib.SMTP:
     security = config.get("SMTP_SECURITY", "tls").lower()
     log.info(f"Connecting to SMTP: {host}:{port} ({security.upper()})")
     if security == "ssl":
-        smtp = smtplib.SMTP_SSL(host, port, timeout=10)
-        smtp.ehlo()
+        smtp = smtplib.SMTP_SSL(host, port, timeout=20)
     else:
-        smtp = smtplib.SMTP(host, port, timeout=10)
+        smtp = smtplib.SMTP(host, port, timeout=20)
         smtp.ehlo()
         smtp.starttls()
-        smtp.ehlo()
+    smtp.ehlo()
     smtp.login(config["SMTP_USER"], config["SMTP_PASS"])
-    log.info("SMTP connected.")
     return smtp
 
 
-def build_message(config: SmtpConfig, to_email: str, html_body: str, plain_body: str) -> str:
-    """multipart/alternative (plain + HTML) with the headers spam filters check for."""
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = config["SUBJECT"]
-    msg["From"] = formataddr((config.get("FROM_NAME"), config["FROM_EMAIL"]))
-    msg["To"] = to_email
+def build_message(config: SmtpConfig, cfg: AppConfig, to: str, subject: str, body: str, *,
+                  in_reply_to: str = "") -> EmailMessage:
+    """A plain-text email to one recipient. Follow-ups thread onto the first email."""
+    from_email = config.from_email(cfg)
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = formataddr((config.get("FROM_NAME") or cfg.sender.name, from_email))
+    msg["To"] = to
     msg["Date"] = formatdate(localtime=True)
-    msg["Message-ID"] = f"<{uuid.uuid4()}@{config['FROM_EMAIL'].split('@')[-1]}>"
-    msg["List-Unsubscribe"] = f"<mailto:{config.unsubscribe_email}?subject=unsubscribe>"
-    msg.attach(MIMEText(plain_body, "plain", "utf-8"))
-    msg.attach(MIMEText(html_body, "html", "utf-8"))
-    return msg.as_string()
+    msg["Message-ID"] = f"<{uuid.uuid4()}@{from_email.split('@')[-1]}>"
+    msg["List-Unsubscribe"] = f"<mailto:{config.unsubscribe_email(cfg)}?subject=unsubscribe>"
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
+    msg.set_content(body)
+    return msg
 
 
-class Sender:
-    """Holds one SMTP connection and reconnects if the server drops it."""
+class Mailbox:
+    """One SMTP connection, reconnecting if the server drops it between sends."""
 
-    def __init__(self, config: SmtpConfig, html_body: str, plain_body: str):
-        self.config, self.html, self.plain = config, html_body, plain_body
+    def __init__(self, config: SmtpConfig):
+        self.config = config
         self.smtp: smtplib.SMTP | None = None
 
-    def __enter__(self) -> "Sender":
-        self.smtp = make_smtp(self.config)
+    def __enter__(self) -> "Mailbox":
         return self
 
     def __exit__(self, *exc) -> None:
@@ -128,87 +173,120 @@ class Sender:
             except Exception:
                 pass
 
-    def send(self, to_email: str) -> tuple[bool, str]:
-        raw = build_message(self.config, to_email, self.html, self.plain)
-        try:
-            self.smtp.sendmail(self.config["FROM_EMAIL"], [to_email], raw)
-            return True, ""
-        except smtplib.SMTPServerDisconnected:
-            log.warning("  SMTP disconnected — reconnecting…")
+    def send(self, msg: EmailMessage) -> tuple[bool, str]:
+        for attempt in (1, 2):
             try:
-                self.smtp = make_smtp(self.config)
-                self.smtp.sendmail(self.config["FROM_EMAIL"], [to_email], raw)
+                if self.smtp is None:
+                    self.smtp = make_smtp(self.config)
+                refused = self.smtp.send_message(msg)
+                if refused:
+                    return False, f"refused: {refused}"
                 return True, ""
-            except Exception as exc:
-                return False, f"after reconnect: {exc}"
-        except Exception as exc:
-            return False, str(exc)
+            except smtplib.SMTPServerDisconnected:
+                self.smtp = None
+                if attempt == 2:
+                    return False, "server disconnected"
+            except smtplib.SMTPRecipientsRefused as exc:
+                return False, f"recipient refused: {exc.recipients}"
+            except Exception as exc:  # noqa: BLE001
+                return False, str(exc)
+        return False, "unknown error"
 
 
 # ── Runner ────────────────────────────────────────────────────────────────────
 
-def run(conn: sqlite3.Connection, config: SmtpConfig, html_body: str, plain_body: str, *,
-        batch: int = DEFAULT_BATCH, delay: float = DEFAULT_DELAY, dry_run: bool = False,
-        email_filter: str | None = None, city: str | None = None,
-        include_invalid: bool = False) -> dict:
-    filters = dict(email_filter=email_filter, city=city, include_invalid=include_invalid)
-    total = count_pending(conn, **filters)
-    targets = pending(conn, limit=batch, **filters)
+def send_draft(conn: sqlite3.Connection, mailbox: Mailbox, config: SmtpConfig, cfg: AppConfig,
+               draft: sqlite3.Row) -> bool:
+    parent_mid = ""
+    if draft["kind"] == "followup":
+        parent_mid = conn.execute("SELECT message_id FROM drafts WHERE id = ?", (draft["parent_id"],)).fetchone()[0]
+    msg = build_message(config, cfg, draft["email"], draft["subject"], draft["body"], in_reply_to=parent_mid)
+    ok, error = mailbox.send(msg)
+    with db.transaction(conn):
+        conn.execute("UPDATE drafts SET status = ?, error = ?, message_id = ?, sent_at = ?, updated_at = ? "
+                     "WHERE id = ?", ("sent" if ok else "failed", error, msg["Message-ID"] if ok else "",
+                                     db.now() if ok else None, db.now(), draft["id"]))
+        db.record_send(conn, draft["email"], ok, error)
+    return ok
 
+
+def run(conn: sqlite3.Connection, config: SmtpConfig | None, cfg: AppConfig, *, max_sends: int | None = None,
+        dry_run: bool = False, ignore_hours: bool = False, sleep=time.sleep) -> dict:
+    """Send approved drafts until the daily limit, the end of working hours or the queue runs out."""
+    sent = failed = blocked = 0
     log.info("=" * 60)
-    log.info(f"  Restaurant Email Sender{'  [DRY RUN]' if dry_run else ''}")
-    log.info(f"  Batch      : {len(targets)} of {total} eligible addresses")
-    log.info(f"  Delay      : ~{delay}s between sends (randomised ±50%)")
-    log.info(f"  From       : {config.get('FROM_NAME')} <{config['FROM_EMAIL']}>")
-    log.info(f"  Subject    : {config['SUBJECT']}")
-    if email_filter:
-        log.info(f"  Filter     : addresses containing '{email_filter}'")
-    if city:
-        log.info(f"  City       : {city}")
+    log.info(f"  Sender{'  [DRY RUN]' if dry_run else ''}   daily limit {cfg.sending.daily_limit}, "
+             f"{cfg.sending.min_gap_minutes:g}–{cfg.sending.max_gap_minutes:g} min apart")
+    log.info(f"  Queue: {len(queue(conn))} approved   Sent today: {sent_today(conn, cfg)}")
     log.info("=" * 60)
-    if not targets:
-        log.info("Nothing to send.")
-        return {"sent": 0, "failed": 0, "remaining": total}
+    need_gap = False  # wait between emails, never before the first
+    while True:
+        pause = bounce_pause(conn, cfg)
+        if pause:
+            log.error(f"⏸  {pause}")
+            break
+        open_, why = window(cfg)
+        if not open_ and not ignore_hours:
+            log.info(f"⏸  Not sending: {why}.")
+            break
+        done_today = sent_today(conn, cfg)
+        if done_today >= cfg.sending.daily_limit:
+            log.info(f"⏸  Daily limit reached ({done_today}/{cfg.sending.daily_limit}). Run again tomorrow.")
+            break
+        if max_sends is not None and sent >= max_sends:
+            break
 
-    sent = failed = 0
-    if dry_run:
-        for n, row in enumerate(targets, 1):
-            log.info(f"[{n}/{len(targets)}] [DRY RUN] {row['name']}  →  {row['email']}")
-        return {"sent": 0, "failed": 0, "remaining": total, "would_send": len(targets)}
-
-    try:
-        with Sender(config, html_body, plain_body) as sender:
-            for n, row in enumerate(targets, 1):
-                to_email = row["email"]
-                log.info(f"[{n}/{len(targets)}] {row['name']}  →  {to_email}")
-                ok, error = sender.send(to_email)
+        next_draft, waiting = None, 0
+        for d in queue(conn):
+            problem = problem_with(conn, d, cfg)
+            if not problem:
+                next_draft = d
+                break
+            if problem.startswith("WAIT:"):
+                waiting += 1
+                continue
+            blocked += 1
+            log.info(f"  ✗ #{d['id']} {d['email']}: {problem} — blocked")
+            if not dry_run:
                 with db.transaction(conn):
-                    db.record_send(conn, to_email, ok, error)
-                if ok:
-                    sent += 1
-                    log.info("  ✓ sent")
-                else:
-                    failed += 1
-                    log.error(f"  ✗ failed: {error}")
-                if n < len(targets):
-                    time.sleep(delay * random.uniform(0.5, 1.5))
-    except KeyboardInterrupt:
-        log.warning("\n⚠  Interrupted — every send so far is recorded.")
+                    conn.execute("UPDATE drafts SET status = 'blocked', error = ?, updated_at = ? WHERE id = ?",
+                                 (problem, db.now(), d["id"]))
+        if next_draft is None:
+            log.info("Nothing left to send" + (f" ({waiting} follow-ups not due yet)." if waiting else "."))
+            break
 
-    log.info("=" * 60)
-    log.info(f"  Sent      : {sent}")
-    log.info(f"  Failed    : {failed}")
-    log.info(f"  Remaining : {max(0, total - sent)}")
-    log.info("=" * 60)
-    return {"sent": sent, "failed": failed, "remaining": max(0, total - sent)}
+        if dry_run:
+            ready = [d for d in queue(conn) if not problem_with(conn, d, cfg)]
+            for d in ready[: cfg.sending.daily_limit - done_today]:
+                log.info(f"  [DRY RUN] would send #{d['id']} {d['kind']} → {d['email']}  “{d['subject']}”")
+            break
+
+        if need_gap:
+            gap = random.uniform(cfg.sending.min_gap_minutes, cfg.sending.max_gap_minutes) * 60
+            log.info(f"  … next email in {gap / 60:.0f} min (spreading sends through the day)")
+            sleep(gap)
+            need_gap = False
+            continue  # re-check hours, limits and the queue after waiting
+
+        lead = db.get_restaurant(conn, next_draft["restaurant_id"])
+        log.info(f"→ #{next_draft['id']} {next_draft['kind']}  {lead['name']}  <{next_draft['email']}>")
+        with Mailbox(config) as mailbox:
+            if send_draft(conn, mailbox, config, cfg, next_draft):
+                sent += 1
+                log.info("  ✓ sent")
+            else:
+                failed += 1
+                err = conn.execute("SELECT error FROM drafts WHERE id = ?", (next_draft["id"],)).fetchone()[0]
+                log.error(f"  ✗ failed: {err}")
+        need_gap = True
+    log.info(f"Sent {sent}, failed {failed}, blocked {blocked}.")
+    return {"sent": sent, "failed": failed, "blocked": blocked}
 
 
-def send_test(config: SmtpConfig, html_body: str, plain_body: str, address: str) -> bool:
-    """Send one email to `address`. Not recorded anywhere."""
-    with Sender(config, html_body, plain_body) as sender:
-        ok, error = sender.send(address)
-    if ok:
-        log.info(f"✅ Test email sent to {address}")
-    else:
-        log.error(f"❌ Test email to {address} failed: {error}")
+def send_test(config: SmtpConfig, cfg: AppConfig, address: str, subject: str, body: str) -> bool:
+    """Send one copy of a draft to yourself. Not recorded."""
+    msg = build_message(config, cfg, address, f"[TEST] {subject}", body)
+    with Mailbox(config) as mailbox:
+        ok, error = mailbox.send(msg)
+    log.info(f"✅ Test email sent to {address}" if ok else f"❌ Test email to {address} failed: {error}")
     return ok

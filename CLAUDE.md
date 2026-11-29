@@ -4,17 +4,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-UK restaurant outreach pipeline for Allergenie: scrape restaurant listings from Foodyas.com, find contact emails on restaurant websites and Facebook pages, verify them, and send an outreach email. It's a Python package (`src/outreach`) with one CLI (`outreach`) and a local Flask web UI. All state lives in one SQLite database, `data/outreach.db`.
+Allergenie's lead pipeline. It finds UK food businesses (Foodyas.com), finds their contact email (their own website, then Facebook), disqualifies poor fits, scores the rest, drafts a tailored cold email, and sends it once a person approves it. It's a Python package (`src/outreach`) with one CLI (`outreach`) and a local Flask web UI. All state lives in one SQLite database, `data/outreach.db`.
+
+**`docs/outreach-playbook.md` holds the requirements and hard-won lessons. Read it before changing any rule, score or email wording.** There is deliberately no AI/LLM in the repo: drafts come from rule-checked templates, and the user polishes them in a Claude chat via the "Copy brief for Claude" button. Don't add API calls.
 
 ## Pipeline
 
 ```
 outreach scrape foodyas    → restaurants (stubs from discovery, then detail pages)
-outreach scrape websites   → restaurants.email/phone, website_attempts
-outreach scrape facebook   → restaurants.email, fb_attempts
-outreach verify            → email_verifications
-outreach send              → email_sends
-outreach web               → browse/edit everything, run the above as background jobs
+outreach scrape websites   → email + website_attempts (status, all emails, fit findings)
+outreach scrape facebook   → email + fb_attempts (found / no_email / age_gated / deleted)
+outreach qualify           → normalised_name, disqualified, fit/web/social/final score, tier, flags
+outreach draft             → drafts (status 'draft'): the review queue
+(web UI: a person approves) → drafts.status 'approved'
+outreach send              → sends approved drafts only → drafts.status 'sent', email_sends
+outreach inbox             → email_sends.outcome replied / bounced / unsubscribed (+ suppressions)
 ```
 
 ## Commands
@@ -22,27 +26,24 @@ outreach web               → browse/edit everything, run the above as backgrou
 ```bash
 pip install -e '.[browser,dev]'     # + `playwright install chromium` for Facebook
 pytest                              # test suite (no network)
-outreach --help                     # all commands; docs/USAGE.md has every flag
-outreach import-legacy              # one-off import of the old CSV/JSON files in data/
+outreach --help                     # docs/USAGE.md has every flag
 outreach web                        # http://127.0.0.1:5000
 ```
 
 ## Architecture Notes
 
-- **Database** (`db.py`): schema plus all shared write helpers. WAL mode, so the web UI reads while a scraper writes. Scrapers commit after every item: there are no checkpoint files, and Ctrl+C never loses work. Emails are always stored lowercased (`norm_email`); websites are compared via `website_key()`. `plausible_email()` is also registered as a SQL function. Bump `SCHEMA_VERSION` and add a migration step in `init_schema` when changing the schema.
-- **Restaurants**: `foodyas_url` is the unique key. `detail_scraped_at IS NULL` means a discovered listing whose detail page hasn't been scraped yet. An empty string means it was scraped before the database existed (legacy import, date unknown). The same convention applies to other legacy timestamps.
-- **Email ownership**: `restaurants.email` holds one address; `email_source` records where it came from (`foodyas`, `website`, `facebook`, `manual`, `legacy`). Re-scraping a detail page never clears an existing email. Send state, verification and suppression are keyed by address, not by restaurant, so an address shared by several restaurants is emailed once.
-- **Scrapers** keep their parsing as pure functions (`parse_detail`, `extract_emails`, `filter_emails`…) so they're unit-tested on HTML fixtures. Network calls are monkeypatched in tests.
-- **Website crawler** fetches with plain HTTP and falls back to Playwright on 403/JS-only pages. It prioritises contact/about links, and `--workers` crawls in threads while all DB writes stay on the main thread. After 10 consecutive unreachable sites it stops without recording them (network outage guard).
-- **Facebook scraper** drives a real Chromium (or the user's Chrome with `--use-chrome`) over CDP to avoid bot detection. It detects login walls by page content and exits with code 2.
-- **Web jobs** (`jobs.py`) run `python -m outreach …` subprocesses with logs in `data/logs/jobs/`. Only kinds in `JOB_KINDS` can be started; argv is built from validated fields, never a shell string. Stop sends SIGINT, which every stage handles by saving and exiting. `send` and the scrapers are exclusive: one at a time.
-- **Web UI** (`web/__init__.py`): server-rendered Jinja, no build step, and a little vanilla JS in `static/app.js`. All POSTs need the session CSRF token. Bound to localhost; there's no auth.
-- **Paths**: `settings.get_settings()` resolves the project root from the package location, overridable with `OUTREACH_ROOT` / `OUTREACH_DB`. Use an editable install.
-
-## Credentials
-
-`config/smtp.txt` is gitignored and holds SMTP credentials; see `config/smtp.example.txt` for the format. The old location `email/config.txt` is still read as a fallback. Never print `SMTP_PASS`; the web UI masks it.
+- **Stable keys, never row position.** Restaurants are keyed by `foodyas_url`, crawl results by `website_key(clean_website(url))`, Facebook results by page ID, send state by email address. Re-sorting attached results to the wrong businesses twice before the database existed.
+- **Database** (`db.py`): schema, migrations (`SCHEMA_VERSION`, `MIGRATIONS`), and shared write helpers. WAL mode; scrapers commit per item. Emails are stored lowercased. `STATE_SQL` derives a lead's state (new → scored → email_found → drafted → approved → sent → followed_up → replied/bounced/unsubscribed, or disqualified) from the data and is never stored. A `detail_scraped_at` / attempt timestamp of `''` means legacy import, date unknown.
+- **text.py**: all cleaning rules (`email_problem`, `clean_website`, `normalise_name`, `greeting_name`, `personal_looking`, `domain_matches_business`). Personal-looking addresses are kept and flagged, never discarded.
+- **qualify.py**: runs over the whole table, because chain detection and contacted matching need everyone. `rescore(ids)` re-scores a single lead after a UI edit. A chain by name requires the same name plus the same website host or email domain (common pub names aren't chains). `manual_status` include/exclude always wins.
+- **segments.py / drafts.py**: segments match on category first, then name, then description. Sentences name allergens only by the 14 main allergens. `lint()` errors block approval (price, "free"/"trial", >1 link, HTML, legal overstatement, placeholders). Fixed text blocks are constants; keep them verbatim from the playbook.
+- **sender.py**: approved drafts only; working hours, `daily_limit`, random gaps between sends, bounce-rate pause, last-moment re-checks (`problem_with`); follow-ups thread via `In-Reply-To`/`References`. PECR: `business_type` sole_trader/partnership is never sent.
+- **Website crawler**: the `find_emails.py` behaviour (robots.txt, honest UA, homepage + 3 contact pages, 0.5 s per-site delay, 12 s timeout, 1.5 MB cap, http fallback) plus fit findings. Threads crawl; all DB writes stay on the main thread. It stops after 10 consecutive unreachable sites without recording them.
+- **Facebook scraper**: drives a real Chromium over CDP; `classify_page` separates about/age-gated/unavailable (retry, never recorded)/deleted/login-wall. Default 40 pages per run.
+- **Web jobs** (`jobs.py`): run `python -m outreach …` subprocesses; only `JOB_KINDS` with validated fields; Stop = SIGINT. Exclusive kinds run one at a time.
+- **Web UI**: server-rendered Jinja, vanilla JS, CSRF on every POST, localhost only, no auth.
+- **Config**: `config/outreach.toml` (`appconfig.py`) holds business settings. Price and plan limits live there and never go in emails. `config/smtp.txt` (gitignored) holds SMTP/IMAP credentials; the old `email/config.txt` is still read as a fallback. Never print passwords.
 
 ## Data in git
 
-`data/` still contains files committed before the database existed: the old CSV backup, the listings cache, attempts JSON and `emails.txt`. They're inputs to `outreach import-legacy`. New runtime files (`*.db`, `logs/`) are gitignored.
+`data/` still holds files committed before the database existed (old CSV backup, listings cache, attempts JSON, `emails.txt`). They're inputs to `outreach import-legacy`. Runtime files (`*.db`, `logs/`) are gitignored.

@@ -9,11 +9,13 @@ from typing import Iterable
 
 from outreach import db
 
-EXPORT_FIELDS = db.RESTAURANT_FIELDS + ["email_source", "notes", "do_not_contact",
-                                        "send_status", "verification"]
+EXPORT_FIELDS = db.RESTAURANT_FIELDS + [
+    "email_source", "final_score", "fit_tier", "fit_reasons", "disqualified", "flags", "business_type",
+    "social_status", "last_post", "notes", "do_not_contact", "send_status", "outcome", "verification"]
 
 EXPORT_SELECT = """
-SELECT r.*, COALESCE(s.status, '') AS send_status, COALESCE(v.status, '') AS verification
+SELECT r.*, COALESCE(s.status, '') AS send_status, COALESCE(s.outcome, '') AS outcome,
+       COALESCE(v.status, '') AS verification
 FROM restaurants r
 LEFT JOIN email_sends s ON s.email = r.email AND r.email != ''
 LEFT JOIN email_verifications v ON v.email = r.email AND r.email != ''

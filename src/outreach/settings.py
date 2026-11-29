@@ -4,8 +4,8 @@ Everything lives under the project root by default:
 
     data/outreach.db          the SQLite database (all pipeline state)
     data/logs/                per-command log files and web-job logs
-    config/smtp.txt           SMTP credentials (gitignored)
-    config/email_template.html
+    config/outreach.toml      product, sender, sending limits and qualification rules
+    config/smtp.txt           mailbox credentials (gitignored)
 
 Override with environment variables:
     OUTREACH_ROOT   project root (default: the checkout this package lives in)
@@ -51,12 +51,8 @@ class Settings:
         return self.root / "email" / "config.txt"
 
     @property
-    def template_html(self) -> Path:
-        return self.config_dir / "email_template.html"
-
-    @property
-    def template_plain(self) -> Path:
-        return self.config_dir / "email_plain.txt"
+    def app_config_path(self) -> Path:
+        return self.config_dir / "outreach.toml"
 
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

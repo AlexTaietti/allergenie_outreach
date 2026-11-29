@@ -1,109 +1,134 @@
-import email
+from datetime import datetime, timezone
 
 import pytest
 
-from outreach import db
+from outreach import db, drafts
 from outreach.mailer import sender
-from outreach.mailer.config import ConfigError, html_to_text, load_body, load_config
-from tests.conftest import add_restaurant
+from outreach.mailer.config import ConfigError, load_config
+from tests.conftest import add_restaurant, qualify_all
 
 
 class FakeSMTP:
     def __init__(self, fail=()):
         self.sent, self.fail = [], set(fail)
 
-    def sendmail(self, frm, to, raw):
-        if to[0] in self.fail:
+    def send_message(self, msg):
+        if msg["To"] in self.fail:
             raise RuntimeError("550 no such user")
-        self.sent.append((to[0], raw))
+        self.sent.append(msg)
+        return {}
+
+    def ehlo(self, *a):
+        pass
 
     def quit(self):
         pass
 
 
 @pytest.fixture
-def mailer(settings, smtp_config, monkeypatch):
-    fake = FakeSMTP(fail={"bad@venue.com"})
+def mailbox(settings, smtp_config, monkeypatch):
+    fake = FakeSMTP(fail={"bad@venue.co.uk"})
     monkeypatch.setattr(sender, "make_smtp", lambda config: fake)
-    monkeypatch.setattr(sender.time, "sleep", lambda s: None)
-    config = load_config(settings)
-    html, plain = load_body(settings)
-    return fake, config, html, plain
+    return fake, load_config(settings)
 
 
-def test_eligibility_rules(conn):
-    add_restaurant(conn, 1, email="ok@venue.com")
-    add_restaurant(conn, 2, email="ok@venue.com")              # shared: emailed once
-    add_restaurant(conn, 3, email="sent@venue.com")
-    add_restaurant(conn, 4, email="suppressed@venue.com")
-    add_restaurant(conn, 5, email="dnc@venue.com")
-    add_restaurant(conn, 6, email="dnc@venue.com")             # dnc on one row blocks the address
-    add_restaurant(conn, 7, email="invalid@venue.com")
-    add_restaurant(conn, 8, email="vendor.@sparkware.10e12c47.js")
-    add_restaurant(conn, 9, email="failed@venue.com", city="Leeds")
+def approved(conn, cfg, n, **fields):
+    pk = add_restaurant(conn, n, category="Thai Restaurant", **fields)
+    qualify_all(conn, cfg)
     with db.transaction(conn):
-        db.record_send(conn, "sent@venue.com", True)
-        db.record_send(conn, "failed@venue.com", False, "timeout")
-        db.suppress(conn, "suppressed@venue.com")
-        conn.execute("UPDATE restaurants SET do_not_contact = 1 WHERE name = 'Restaurant 5'")
-        db.record_verification(conn, "invalid@venue.com", "invalid", "550")
-
-    assert [r["email"] for r in sender.pending(conn)] == ["ok@venue.com", "failed@venue.com"]
-    assert [r["email"] for r in sender.pending(conn, include_invalid=True)] == [
-        "ok@venue.com", "invalid@venue.com", "failed@venue.com"]
-    assert [r["email"] for r in sender.pending(conn, city="leeds")] == ["failed@venue.com"]
-    assert [r["email"] for r in sender.pending(conn, email_filter="OK@")] == ["ok@venue.com"]
-    assert sender.count_pending(conn) == 2
+        did = drafts.save(conn, dict(db.get_restaurant(conn, pk)),
+                          drafts.compose(dict(db.get_restaurant(conn, pk)), cfg), cfg)
+        assert drafts.approve(conn, did, cfg) == []
+    return pk, did
 
 
-def test_run_sends_and_records(conn, mailer):
-    fake, config, html, plain = mailer
-    add_restaurant(conn, 1, email="a@venue.com")
-    add_restaurant(conn, 2, email="bad@venue.com")
-    add_restaurant(conn, 3, email="c@venue.com")
-    result = sender.run(conn, config, html, plain, batch=2)
-    assert result == {"sent": 1, "failed": 1, "remaining": 2}
-    assert [to for to, _ in fake.sent] == ["a@venue.com"]
-    statuses = dict(conn.execute("SELECT email, status FROM email_sends"))
-    assert statuses == {"a@venue.com": "sent", "bad@venue.com": "failed"}
-    # failed addresses are retried; sent ones never are
-    assert [r["email"] for r in sender.pending(conn)] == ["bad@venue.com", "c@venue.com"]
-
-
-def test_dry_run_records_nothing(conn, mailer):
-    fake, config, html, plain = mailer
-    add_restaurant(conn, 1, email="a@venue.com")
-    result = sender.run(conn, config, html, plain, dry_run=True)
-    assert result["would_send"] == 1
-    assert fake.sent == []
-    assert conn.execute("SELECT COUNT(*) FROM email_sends").fetchone()[0] == 0
-
-
-def test_message_is_multipart_with_unsubscribe(mailer):
-    _, config, html, plain = mailer
-    msg = email.message_from_string(sender.build_message(config, "x@venue.com", html, plain))
-    assert msg.get_content_type() == "multipart/alternative"
-    assert [p.get_content_type() for p in msg.get_payload()] == ["text/plain", "text/html"]
+def test_sends_only_approved_with_gaps_and_daily_limit(conn, cfg, mailbox):
+    fake, config = mailbox
+    for n in range(5):
+        approved(conn, cfg, n, email=f"owner{n}@venue{n}.co.uk")
+    add_restaurant(conn, 9, category="Cafe", email="unapproved@cafe.co.uk")   # never approved
+    sleeps = []
+    result = sender.run(conn, config, cfg, sleep=sleeps.append)
+    assert result["sent"] == 3                         # daily_limit = 3 in the test config
+    assert [m["To"] for m in fake.sent] == ["owner0@venue0.co.uk", "owner1@venue1.co.uk", "owner2@venue2.co.uk"]
+    assert sleeps == [720.0, 720.0]                    # 12-minute gaps between sends, none before the first
+    msg = fake.sent[0]
+    assert msg.get_content_type() == "text/plain" and msg["Subject"].startswith("Allergen info for")
     assert msg["List-Unsubscribe"] == "<mailto:me@allergenie.test?subject=unsubscribe>"
-    assert "color:red" not in msg.get_payload()[0].get_payload(decode=True).decode()
+    row = conn.execute("SELECT * FROM drafts WHERE email = 'owner0@venue0.co.uk'").fetchone()
+    assert row["status"] == "sent" and row["message_id"] == msg["Message-ID"] and row["sent_at"]
+    assert sender.sent_today(conn, cfg) == 3
+    assert sender.run(conn, config, cfg, sleep=sleeps.append)["sent"] == 0   # limit reached
 
 
-def test_missing_config_creates_template(settings):
+def test_blocks_at_the_last_moment(conn, cfg, mailbox):
+    fake, config = mailbox
+    _, opted_out = approved(conn, cfg, 1, email="a@one.co.uk")
+    sole_pk, sole = approved(conn, cfg, 2, email="b@two.co.uk")
+    with db.transaction(conn):
+        db.record_outcome(conn, "a@one.co.uk", "unsubscribed")   # opt-out after approval
+        db.update_restaurant(conn, sole_pk, {"business_type": "sole_trader"})
+    result = sender.run(conn, config, cfg, sleep=lambda s: None)
+    assert result["sent"] == 0 and fake.sent == []
+    statuses = dict(conn.execute("SELECT id, status FROM drafts"))
+    assert statuses[opted_out] == "blocked" and statuses[sole] == "blocked"
+
+
+def test_failure_is_recorded(conn, cfg, mailbox):
+    fake, config = mailbox
+    _, did = approved(conn, cfg, 1, email="bad@venue.co.uk")
+    assert sender.run(conn, config, cfg, sleep=lambda s: None)["failed"] == 1
+    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
+    assert row["status"] == "failed" and "550" in row["error"]
+
+
+def test_outside_hours_and_bounce_pause(conn, cfg, mailbox):
+    fake, config = mailbox
+    approved(conn, cfg, 1, email="a@one.co.uk")
+    from outreach import appconfig
+    closed = appconfig.parse({"sending": {"working_days": [1], "working_hours": ["09:00", "09:01"]}})
+    assert sender.window(closed, datetime(2026, 6, 2, 12, 0, tzinfo=timezone.utc))[0] is False  # a Tuesday
+    assert sender.run(conn, config, closed, sleep=lambda s: None)["sent"] == 0
+
+    for n in range(4):
+        with db.transaction(conn):
+            conn.execute("INSERT INTO drafts (restaurant_id, kind, email, status, created_at, updated_at, sent_at) "
+                         "VALUES (1, 'initial', ?, 'sent', '', '', '2026-01-01 10:00:00')", (f"x{n}@y.co.uk",))
+            db.record_send(conn, f"x{n}@y.co.uk", True)
+    with db.transaction(conn):
+        db.record_outcome(conn, "x0@y.co.uk", "bounced")
+        db.record_outcome(conn, "x1@y.co.uk", "bounced")
+    assert "sending is paused" in sender.bounce_pause(conn, cfg)
+    assert sender.run(conn, config, cfg, sleep=lambda s: None)["sent"] == 0
+
+
+def test_followup_threads_after_the_wait(conn, cfg, mailbox):
+    fake, config = mailbox
+    pk, did = approved(conn, cfg, 1, email="a@one.co.uk")
+    sender.run(conn, config, cfg, sleep=lambda s: None)
+    first_id = fake.sent[0]["Message-ID"]
+    assert drafts.run_followups(conn, cfg) == 0            # not 4 days yet
+    with db.transaction(conn):
+        conn.execute("UPDATE drafts SET sent_at = datetime('now', '-5 days') WHERE id = ?", (did,))
+    assert drafts.run_followups(conn, cfg) == 1
+    fid = conn.execute("SELECT id FROM drafts WHERE kind = 'followup'").fetchone()[0]
+    with db.transaction(conn):
+        assert drafts.approve(conn, fid, cfg) == []
+    sender.run(conn, config, cfg, sleep=lambda s: None)
+    follow = fake.sent[-1]
+    assert follow["Subject"].startswith("Re: Allergen info for")
+    assert follow["In-Reply-To"] == first_id and follow["References"] == first_id
+    assert conn.execute(f"SELECT {db.STATE_SQL} FROM restaurants r WHERE id = ?", (pk,)).fetchone()[0] == "followed_up"
+
+
+def test_dry_run_sends_and_records_nothing(conn, cfg, mailbox):
+    fake, config = mailbox
+    approved(conn, cfg, 1, email="a@one.co.uk")
+    sender.run(conn, None, cfg, dry_run=True)
+    assert fake.sent == [] and conn.execute("SELECT status FROM drafts").fetchone()[0] == "approved"
+
+
+def test_mailbox_config(settings):
     with pytest.raises(ConfigError, match="created a template"):
         load_config(settings)
-    assert "SMTP_HOST=" in settings.smtp_config.read_text()
-    with pytest.raises(ConfigError, match="Missing keys"):
-        settings.smtp_config.write_text("SMTP_HOST=x\n")
-        load_config(settings)
-
-
-def test_legacy_config_location_is_used(settings, smtp_config):
-    legacy = settings.legacy_smtp_config
-    legacy.parent.mkdir()
-    legacy.write_text(smtp_config.read_text().replace("SUBJECT=Hi", "SUBJECT=Legacy"))
-    smtp_config.unlink()
-    assert load_config(settings)["SUBJECT"] == "Legacy"
-
-
-def test_html_to_text():
-    assert html_to_text("<style>x{}</style><p>Hi,</p><p>Line<br>two</p>") == "Hi,\n\nLine\ntwo"
+    assert "IMAP_HOST=" in settings.smtp_config.read_text()

@@ -52,24 +52,41 @@ def build_parser() -> argparse.ArgumentParser:
                    help="re-walk the city index and listing pages to find new restaurants")
     s.add_argument("--demo", metavar="URL", help="scrape one restaurant page and print it; stores nothing")
 
-    s = ssub.add_parser("websites", help="crawl restaurant websites for emails/phones")
+    s = ssub.add_parser("websites", help="find emails (and fit signals) on restaurants' own websites")
     s.add_argument("--limit", type=_positive_int, help="stop after N websites")
-    s.add_argument("--max-pages", type=_positive_int, default=15, help="pages per site (default 15)")
-    s.add_argument("--delay", type=float, default=0.0, help="seconds between page fetches (default 0)")
-    s.add_argument("--workers", type=_positive_int, default=1, help="sites crawled in parallel (default 1)")
+    s.add_argument("--extra-pages", type=int, default=3,
+                   help="contact/about pages to visit besides the homepage (default 3)")
+    s.add_argument("--delay", type=float, default=0.5, help="seconds between requests to one site (default 0.5)")
+    s.add_argument("--workers", type=_positive_int, default=8, help="sites crawled in parallel (default 8)")
     s.add_argument("--city", help="only restaurants in this city")
     s.add_argument("--retry-failed", action="store_true", help="re-crawl sites that found nothing before")
+    s.add_argument("--all", action="store_true", dest="include_with_email",
+                   help="also crawl leads that already have an email (to read website fit signals)")
     s.add_argument("--fill-phones", action="store_true",
                    help="target rows with a website but no phone (instead of no email)")
     s.add_argument("--test", action="store_true", help="dry run: print results, store nothing")
 
     s = ssub.add_parser("facebook", help="emails from Facebook About pages (needs Playwright)")
-    s.add_argument("--delay", type=float, default=5.0, help="seconds between pages (default 5)")
-    s.add_argument("--limit", type=_positive_int, help="stop after N pages")
+    s.add_argument("--delay", type=float, default=10.0, help="seconds between pages, ±30%% (default 10)")
+    s.add_argument("--limit", type=_positive_int, default=40,
+                   help="pages this run (default 40: logged out, the login wall comes after ~45–50)")
     s.add_argument("--city", help="only restaurants in this city")
     s.add_argument("--retry-failed", action="store_true", help="re-visit pages that had no email")
     s.add_argument("--use-chrome", action="store_true",
-                   help="use your installed Chrome + profile (KILLS running Chrome first)")
+                   help="use your installed Chrome + logged-in profile (KILLS running Chrome first; "
+                        "risks that account being flagged)")
+
+    # ── qualify / draft ───────────────────────────────────────────────────────
+    sub.add_parser("qualify", help="clean emails, disqualify, score and flag every lead (re-run any time)")
+
+    s = sub.add_parser("draft", help="write tailored emails into the review queue (sends nothing)")
+    s.add_argument("--limit", type=_positive_int, default=20, help="drafts to write (default 20)")
+    s.add_argument("--min-tier", choices=["A", "B", "C"], default="B", help="lowest fit tier (default B)")
+    s.add_argument("--city", help="only restaurants in this city")
+    s.add_argument("--forms", action="store_true",
+                   help="contact-form messages for good leads whose website had no email")
+    s.add_argument("--followups", action="store_true",
+                   help="the single follow-up for emails sent 4+ days ago with no reply")
 
     # ── email ─────────────────────────────────────────────────────────────────
     s = sub.add_parser("verify", help="check addresses with MX + SMTP handshake (sends nothing)")
@@ -77,17 +94,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--retry-errors", action="store_true", help="re-check addresses that errored")
     s.add_argument("--status", action="store_true", help="print counts and exit")
 
-    s = sub.add_parser("send", help="send the outreach email to the next batch")
-    s.add_argument("--batch", type=_positive_int, default=50, help="emails this run (default 50)")
-    s.add_argument("--delay", type=float, default=2.0, help="base seconds between sends (default 2)")
-    s.add_argument("--filter-email", help="only addresses containing this text, e.g. gmail.com")
-    s.add_argument("--city", help="only restaurants in this city")
-    s.add_argument("--include-invalid", action="store_true",
-                   help="also send to addresses that verified as invalid / no_mx")
-    s.add_argument("--dry-run", action="store_true", help="list who would be emailed; send nothing")
+    s = sub.add_parser("send", help="send APPROVED drafts, spread through working hours, within the daily limit")
+    s.add_argument("--max", type=_positive_int, dest="max_sends", help="stop after N emails this run")
+    s.add_argument("--dry-run", action="store_true", help="show what would be sent now; send nothing")
+    s.add_argument("--ignore-hours", action="store_true", help="send outside working hours (not recommended)")
 
-    s = sub.add_parser("send-test", help="send one test email (not recorded)")
+    s = sub.add_parser("send-test", help="send a draft to yourself (not recorded)")
     s.add_argument("address")
+    s.add_argument("--draft", type=int, help="draft id (default: the newest draft)")
+
+    s = sub.add_parser("inbox", help="read the mailbox for replies, bounces and opt-outs (IMAP, read-only)")
+    s.add_argument("--days", type=_positive_int, default=30, help="how far back on the first run (default 30)")
 
     # ── export ────────────────────────────────────────────────────────────────
     export = sub.add_parser("export", help="export data")
@@ -132,19 +149,21 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def dispatch(args, settings, conn) -> int | None:
+    from outreach import appconfig
     cmd = args.command
+    cfg = appconfig.load(settings.app_config_path)
 
     if cmd == "init":
         log.info(f"Database ready at {settings.db_path}")
 
     elif cmd == "status":
-        print_status(conn)
+        print_status(conn, cfg)
 
     elif cmd == "import-legacy":
         from outreach.importer import import_legacy
         import_legacy(conn, args.data_dir or settings.data_dir, csv_path=args.csv,
                       overwrite=args.overwrite)
-        print_status(conn)
+        print_status(conn, cfg)
 
     elif cmd == "scrape":
         if args.source == "foodyas":
@@ -156,9 +175,11 @@ def dispatch(args, settings, conn) -> int | None:
                             refresh=args.refresh)
         elif args.source == "websites":
             from outreach.scrapers import website
-            website.run(conn, limit=args.limit, max_pages=args.max_pages, delay=args.delay,
+            website.run(conn, limit=args.limit, extra_pages=args.extra_pages, delay=args.delay,
                         city=args.city, retry_failed=args.retry_failed, test=args.test,
-                        fill_phones=args.fill_phones, workers=args.workers)
+                        fill_phones=args.fill_phones, workers=args.workers,
+                        competitor_markers=cfg.qualify.competitor_markers,
+                        include_with_email=args.include_with_email)
         elif args.source == "facebook":
             from outreach.scrapers import facebook
             facebook.run(conn, delay=args.delay, limit=args.limit, city=args.city,
@@ -172,20 +193,43 @@ def dispatch(args, settings, conn) -> int | None:
         else:
             verify.run(conn, limit=args.limit, retry_errors=args.retry_errors)
 
-    elif cmd in ("send", "send-test"):
+    elif cmd == "qualify":
+        from outreach import qualify
+        qualify.run(conn, cfg)
+        for reason, n in qualify.disqualification_summary(conn):
+            log.info(f"  {n:6,}  {reason}")
+
+    elif cmd == "draft":
+        from outreach import drafts
+        if args.followups:
+            drafts.run_followups(conn, cfg)
+        elif args.forms:
+            drafts.run_forms(conn, cfg, limit=args.limit, min_tier=args.min_tier)
+        else:
+            drafts.run(conn, cfg, limit=args.limit, min_tier=args.min_tier, city=args.city)
+
+    elif cmd in ("send", "send-test", "inbox"):
         from outreach.mailer import sender
-        from outreach.mailer.config import ConfigError, load_body, load_config
+        from outreach.mailer.config import ConfigError, load_config
         try:
-            config = load_config(settings)
-            html, plain = load_body(settings)
+            config = load_config(settings) if not (cmd == "send" and args.dry_run) else None
         except ConfigError as exc:
             log.error(str(exc))
             return 1
-        if cmd == "send-test":
-            return 0 if sender.send_test(config, html, plain, args.address) else 1
-        sender.run(conn, config, html, plain, batch=args.batch, delay=args.delay,
-                   dry_run=args.dry_run, email_filter=args.filter_email, city=args.city,
-                   include_invalid=args.include_invalid)
+        if cmd == "inbox":
+            from outreach.mailer import inbox
+            inbox.run(conn, config, days=args.days)
+        elif cmd == "send-test":
+            row = conn.execute("SELECT * FROM drafts WHERE id = ?" if args.draft else
+                               "SELECT * FROM drafts WHERE kind != 'form' ORDER BY id DESC LIMIT 1",
+                               (args.draft,) if args.draft else ()).fetchone()
+            if not row:
+                log.error("No draft to send. Run `outreach draft` first.")
+                return 1
+            return 0 if sender.send_test(config, cfg, args.address, row["subject"], row["body"]) else 1
+        else:
+            sender.run(conn, config, cfg, max_sends=args.max_sends, dry_run=args.dry_run,
+                       ignore_hours=args.ignore_hours)
 
     elif cmd == "export":
         from outreach import export
@@ -209,31 +253,31 @@ def dispatch(args, settings, conn) -> int | None:
     return None
 
 
-def print_status(conn) -> None:
+def print_status(conn, cfg) -> None:
     from outreach.mailer import sender
     s = db.pipeline_stats(conn)
+    states = dict(conn.execute(f"SELECT {db.STATE_SQL} AS state, COUNT(*) FROM restaurants r "
+                               "WHERE detail_scraped_at IS NOT NULL GROUP BY state").fetchall())
+    drafts = dict(conn.execute("SELECT status, COUNT(*) FROM drafts GROUP BY status").fetchall())
+    bounced, sent, rate = sender.bounce_stats(conn)
     rows = [
         ("Listings discovered", s["listings"]),
         ("Detail pages scraped", s["scraped"]),
         ("  with a website", s["with_website"]),
         ("Restaurants with email", s["with_email"]),
-        ("  unique addresses", s["unique_emails"]),
         ("Websites crawled", s["websites_crawled"]),
         ("Facebook pages visited", s["fb_visited"]),
-        ("Emails sent", s["sent"]),
-        ("Sends failed (will retry)", s["failed"]),
-        ("Suppressed addresses", s["suppressed"]),
-        ("Pending (eligible to send)", sender.count_pending(conn)),
     ]
+    rows += [(f"Leads: {st.replace('_', ' ')}", states.get(st, 0)) for st in db.STATES]
+    rows += [(f"Drafts: {st}", n) for st, n in sorted(drafts.items())]
+    rows += [("Sent today", f"{sender.sent_today(conn, cfg)}/{cfg.sending.daily_limit}"),
+             ("Bounce rate (queue sends)", f"{rate:.1%} of {sent}"),
+             ("Suppressed addresses", s["suppressed"])]
     width = max(len(label) for label, _ in rows)
-    print("=" * (width + 12))
+    print("=" * (width + 14))
     for label, n in rows:
-        print(f"  {label:<{width}}  {n:>8,}")
-    if s["email_sources"]:
-        print("  Email sources: " + ", ".join(f"{k} {v:,}" for k, v in s["email_sources"].items()))
-    if s["verification"]:
-        print("  Verification:  " + ", ".join(f"{k} {v:,}" for k, v in s["verification"].items()))
-    print("=" * (width + 12))
+        print(f"  {label:<{width}}  {n:>10,}" if isinstance(n, int) else f"  {label:<{width}}  {n:>10}")
+    print("=" * (width + 14))
 
 
 if __name__ == "__main__":

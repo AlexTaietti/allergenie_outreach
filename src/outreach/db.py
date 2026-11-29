@@ -21,14 +21,15 @@ Scrapers commit after every item, so an interrupted run never loses work.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Iterator
 
-SCHEMA_VERSION = 1
+from outreach import text
+
+SCHEMA_VERSION = 2
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -40,8 +41,13 @@ RESTAURANT_FIELDS = [
 # Fields a person may edit from the web UI.
 EDITABLE_FIELDS = [
     "name", "city", "category", "address", "phone", "website",
-    "facebook", "instagram", "email", "opening_hours", "description", "notes",
+    "facebook", "instagram", "email", "contact_name", "opening_hours", "description", "notes",
 ]
+# Qualification inputs a person may set from the web UI.
+REVIEW_FIELDS = ["business_type", "manual_status", "social_status", "last_post", "sensitive_note"]
+BUSINESS_TYPES = ("unknown", "corporate", "sole_trader", "partnership")
+SOCIAL_STATUSES = ("", "recent", "quiet", "stale", "deleted", "closed", "age_gated")
+OUTCOMES = ("replied", "bounced", "unsubscribed")
 
 EMAIL_SOURCES = ("foodyas", "website", "facebook", "manual", "legacy")
 
@@ -135,17 +141,93 @@ CREATE TABLE IF NOT EXISTS jobs (
 """
 
 
-_EMAIL_SHAPE = re.compile(r"^[a-z0-9_%+'-]+(\.[a-z0-9_%+'-]+)*@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$")
-_FILE_TLDS = {"js", "css", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "json", "php", "html"}
-
-
 def plausible_email(email: str | None) -> bool:
-    """Reject crawler junk: filenames (x@2x.png, a.@b.js), tracking ids, broken syntax."""
-    email = norm_email(email)
-    if not _EMAIL_SHAPE.match(email):
-        return False
-    domain = email.rsplit("@", 1)[1]
-    return domain.rsplit(".", 1)[1] not in _FILE_TLDS and "sentry" not in domain
+    """Usable as a contact address (see text.email_problem for the rules)."""
+    return text.plausible_email(email)
+
+
+# Version 2: qualification/scoring, crawl findings, drafts (review queue), outcomes.
+MIGRATION_V2 = """
+ALTER TABLE restaurants ADD COLUMN normalised_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE restaurants ADD COLUMN contact_name    TEXT NOT NULL DEFAULT '';
+ALTER TABLE restaurants ADD COLUMN business_type   TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE restaurants ADD COLUMN manual_status   TEXT NOT NULL DEFAULT '';   -- '' | include | exclude
+ALTER TABLE restaurants ADD COLUMN disqualified    TEXT NOT NULL DEFAULT '';   -- reason, '' = qualifies
+ALTER TABLE restaurants ADD COLUMN contacted       TEXT NOT NULL DEFAULT '';   -- legacy CSV note
+ALTER TABLE restaurants ADD COLUMN social_status   TEXT NOT NULL DEFAULT '';
+ALTER TABLE restaurants ADD COLUMN last_post       TEXT NOT NULL DEFAULT '';
+ALTER TABLE restaurants ADD COLUMN sensitive_note  TEXT NOT NULL DEFAULT '';
+ALTER TABLE restaurants ADD COLUMN fit_score       INTEGER;
+ALTER TABLE restaurants ADD COLUMN web_score       INTEGER;
+ALTER TABLE restaurants ADD COLUMN social_score    INTEGER;
+ALTER TABLE restaurants ADD COLUMN final_score     INTEGER;
+ALTER TABLE restaurants ADD COLUMN fit_tier        TEXT NOT NULL DEFAULT '';
+ALTER TABLE restaurants ADD COLUMN fit_reasons     TEXT NOT NULL DEFAULT '[]';  -- JSON list
+ALTER TABLE restaurants ADD COLUMN flags           TEXT NOT NULL DEFAULT '[]';  -- JSON list
+ALTER TABLE restaurants ADD COLUMN segment         TEXT NOT NULL DEFAULT '';
+ALTER TABLE restaurants ADD COLUMN scored_at       TEXT;
+CREATE INDEX IF NOT EXISTS idx_restaurants_norm  ON restaurants(normalised_name);
+CREATE INDEX IF NOT EXISTS idx_restaurants_score ON restaurants(final_score);
+
+ALTER TABLE website_attempts ADD COLUMN status   TEXT NOT NULL DEFAULT '';     -- found | no email on site | ...
+ALTER TABLE website_attempts ADD COLUMN best     TEXT NOT NULL DEFAULT '';
+ALTER TABLE website_attempts ADD COLUMN found_on TEXT NOT NULL DEFAULT '';
+ALTER TABLE website_attempts ADD COLUMN findings TEXT NOT NULL DEFAULT '{}';   -- JSON
+
+ALTER TABLE fb_attempts ADD COLUMN status TEXT NOT NULL DEFAULT '';            -- found | no_email | age_gated | deleted
+
+ALTER TABLE email_sends ADD COLUMN outcome    TEXT NOT NULL DEFAULT '';        -- replied | bounced | unsubscribed
+ALTER TABLE email_sends ADD COLUMN outcome_at TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS drafts (
+    id            INTEGER PRIMARY KEY,
+    restaurant_id INTEGER NOT NULL REFERENCES restaurants(id),
+    kind          TEXT NOT NULL DEFAULT 'initial',   -- initial | followup | form
+    parent_id     INTEGER REFERENCES drafts(id),     -- the initial email a follow-up replies to
+    email         TEXT NOT NULL DEFAULT '',
+    variant       TEXT NOT NULL DEFAULT '',          -- link | no_link
+    subject       TEXT NOT NULL DEFAULT '',
+    body          TEXT NOT NULL DEFAULT '',
+    flags         TEXT NOT NULL DEFAULT '[]',        -- JSON list shown in the review queue
+    status        TEXT NOT NULL DEFAULT 'draft',     -- draft | approved | rejected | sent | failed | blocked
+    error         TEXT NOT NULL DEFAULT '',
+    message_id    TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    approved_at   TEXT,
+    sent_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_drafts_restaurant ON drafts(restaurant_id);
+CREATE INDEX IF NOT EXISTS idx_drafts_status     ON drafts(status);
+CREATE INDEX IF NOT EXISTS idx_drafts_email      ON drafts(email);
+"""
+
+MIGRATIONS = {2: MIGRATION_V2}
+
+# A lead's place in the pipeline, derived from the data (never stored, so it can't
+# drift): new → scored → email_found → drafted → approved → sent → followed_up,
+# ending replied / bounced / unsubscribed. Use as `{STATE_SQL} AS state` on `restaurants r`.
+STATE_SQL = """CASE
+  WHEN (SELECT outcome FROM email_sends WHERE email = r.email AND r.email != '' AND outcome != '') IS NOT NULL
+       THEN (SELECT outcome FROM email_sends WHERE email = r.email)
+  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.kind = 'followup' AND d.status = 'sent')
+       THEN 'followed_up'
+  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'sent')
+       OR (r.email != '' AND r.email IN (SELECT email FROM email_sends WHERE status = 'sent'))
+       THEN 'sent'
+  WHEN r.manual_status = 'exclude' OR (r.disqualified != '' AND r.manual_status != 'include')
+       THEN 'disqualified'
+  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'approved') THEN 'approved'
+  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'draft') THEN 'drafted'
+  WHEN r.final_score IS NOT NULL AND r.email != '' THEN 'email_found'
+  WHEN r.final_score IS NOT NULL THEN 'scored'
+  ELSE 'new' END"""
+
+STATES = ("new", "scored", "email_found", "drafted", "approved", "sent", "followed_up",
+          "replied", "bounced", "unsubscribed", "disqualified")
+
+# Qualifies for outreach (not disqualified, or manually included).
+QUALIFIES_SQL = ("(r.manual_status = 'include' OR (r.manual_status != 'exclude' AND r.disqualified = ''))")
 
 
 def now() -> str:
@@ -168,11 +250,15 @@ def connect(path: str | Path) -> sqlite3.Connection:
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
+    """Create the schema, or migrate an older database step by step."""
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version >= SCHEMA_VERSION:
         return
-    conn.executescript(SCHEMA)
-    conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    if version == 0:
+        conn.executescript(SCHEMA)
+        version = 1
+    for target in range(version + 1, SCHEMA_VERSION + 1):
+        conn.executescript("BEGIN;\n" + MIGRATIONS[target] + f"\nPRAGMA user_version={target};\nCOMMIT;")
     conn.commit()
 
 
@@ -267,7 +353,13 @@ def set_email(conn: sqlite3.Connection, restaurant_pk: int, email: str, source: 
 
 def update_restaurant(conn: sqlite3.Connection, restaurant_pk: int, changes: dict) -> None:
     """Apply edits from the UI. Only EDITABLE_FIELDS (+ do_not_contact) are accepted."""
-    allowed = {k: v for k, v in changes.items() if k in EDITABLE_FIELDS}
+    allowed = {k: v for k, v in changes.items() if k in EDITABLE_FIELDS or k in REVIEW_FIELDS}
+    if allowed.get("business_type", "unknown") not in BUSINESS_TYPES:
+        allowed.pop("business_type")
+    if allowed.get("manual_status", "") not in ("", "include", "exclude"):
+        allowed.pop("manual_status")
+    if allowed.get("social_status", "") not in SOCIAL_STATUSES:
+        allowed.pop("social_status")
     sets = {k: (v or "").strip() for k, v in allowed.items()}
     if "email" in sets:
         sets["email"] = norm_email(sets["email"])
@@ -289,22 +381,27 @@ def get_restaurant(conn: sqlite3.Connection, restaurant_pk: int) -> sqlite3.Row 
 
 # ── Attempts ──────────────────────────────────────────────────────────────────
 
-def record_website_attempt(conn: sqlite3.Connection, website: str,
-                           emails: list[str], phones: list[str]) -> None:
+def record_website_attempt(conn: sqlite3.Connection, website: str, emails: list[str],
+                           phones: list[str], *, status: str = "", best: str = "",
+                           found_on: str = "", findings: dict | None = None) -> None:
     conn.execute(
-        "INSERT INTO website_attempts (url_key, website, emails, phones, attempted_at) "
-        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(url_key) DO UPDATE SET "
+        "INSERT INTO website_attempts (url_key, website, emails, phones, attempted_at, status, best, "
+        "found_on, findings) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url_key) DO UPDATE SET "
         "website = excluded.website, emails = excluded.emails, phones = excluded.phones, "
-        "attempted_at = excluded.attempted_at",
-        (website_key(website), website, json.dumps(emails), json.dumps(phones), now()),
+        "attempted_at = excluded.attempted_at, status = excluded.status, best = excluded.best, "
+        "found_on = excluded.found_on, findings = excluded.findings",
+        (website_key(website), website, json.dumps(emails), json.dumps(phones), now(), status, best,
+         found_on, json.dumps(findings or {})),
     )
 
 
-def record_fb_attempt(conn: sqlite3.Connection, fb_id: str, email: str) -> None:
+def record_fb_attempt(conn: sqlite3.Connection, fb_id: str, email: str, status: str = "") -> None:
+    status = status or ("found" if email else "no_email")
     conn.execute(
-        "INSERT INTO fb_attempts (fb_id, email, attempted_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(fb_id) DO UPDATE SET email = excluded.email, attempted_at = excluded.attempted_at",
-        (fb_id, norm_email(email), now()),
+        "INSERT INTO fb_attempts (fb_id, email, attempted_at, status) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(fb_id) DO UPDATE SET email = excluded.email, attempted_at = excluded.attempted_at, "
+        "status = excluded.status",
+        (fb_id, norm_email(email), now(), status),
     )
 
 
@@ -318,6 +415,27 @@ def record_send(conn: sqlite3.Connection, email: str, ok: bool, error: str = "")
         "last_error = excluded.last_error, updated_at = excluded.updated_at",
         (norm_email(email), "sent" if ok else "failed", error, now()),
     )
+
+
+def record_outcome(conn: sqlite3.Connection, email: str, outcome: str) -> None:
+    """replied / bounced / unsubscribed. Unsubscribes (and hard bounces) are suppressed for good."""
+    if outcome not in OUTCOMES:
+        raise ValueError(outcome)
+    email = norm_email(email)
+    conn.execute(
+        "INSERT INTO email_sends (email, status, attempts, updated_at, outcome, outcome_at) "
+        "VALUES (?, 'sent', 0, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET "
+        "outcome = excluded.outcome, outcome_at = excluded.outcome_at",
+        (email, now(), outcome, now()))
+    if outcome in ("unsubscribed", "bounced"):
+        suppress(conn, email, outcome)
+    # Don't send anything else that's queued for this address.
+    conn.execute("UPDATE drafts SET status = 'blocked', error = ?, updated_at = ? "
+                 "WHERE email = ? AND status IN ('draft', 'approved')", (outcome, now(), email))
+
+
+def clear_outcome(conn: sqlite3.Connection, email: str) -> None:
+    conn.execute("UPDATE email_sends SET outcome = '', outcome_at = '' WHERE email = ?", (norm_email(email),))
 
 
 def record_verification(conn: sqlite3.Connection, email: str, status: str, detail: str) -> None:

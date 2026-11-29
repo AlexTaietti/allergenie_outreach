@@ -10,9 +10,18 @@ email, it opens facebook.com/<id>/about and pulls the first email. Every visit
 (hit or miss) is stored in `fb_attempts`, so re-runs skip it unless
 --retry-failed is given.
 
-LOGIN WALL: when Facebook rate-limits the session it shows a login form instead
-of the About page. The scraper detects that, stops cleanly (progress is already
-saved), and you can re-run later or try --use-chrome.
+WHAT HAPPENS IN PRACTICE (logged out):
+  * after roughly 45–50 page loads every page turns into the login screen, so the
+    default --limit is 40 per run and the pace is slow and jittered
+  * "This page isn't available at the moment" usually means rate limiting or a
+    restricted page: it pauses and retries once, never records it as "no email",
+    and stops after 3 in a row
+  * "Log in to view this 18+ content" is normal for venues serving alcohol — it's
+    recorded as age-gated, not as a closure signal
+  * a deleted/hidden page is recorded and flagged for a manual check
+  * a login wall stops the run cleanly; re-run later (progress is saved)
+Respect Facebook's terms. --use-chrome uses your logged-in profile, which risks
+that account being flagged.
 """
 
 from __future__ import annotations
@@ -21,6 +30,7 @@ import json
 import logging
 import os
 import platform
+import random
 import re
 import shutil
 import socket
@@ -32,7 +42,7 @@ from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
-from outreach import db
+from outreach import db, text
 
 try:
     from playwright.sync_api import sync_playwright
@@ -42,7 +52,10 @@ except ImportError:  # optional dependency
 
 log = logging.getLogger("outreach.facebook")
 
-DEFAULT_DELAY = 5.0   # seconds between pages — keep it human-speed
+DEFAULT_DELAY = 10.0  # seconds between pages (±30% jitter) — slow and steady
+DEFAULT_LIMIT = 40    # logged out, the login wall arrives after ~45–50 loads
+UNAVAILABLE_PAUSE = 90
+MAX_UNAVAILABLE_IN_A_ROW = 3
 PAGE_TIMEOUT = 25     # seconds to wait for the About page to render
 POLL_INTERVAL = 0.4
 
@@ -58,11 +71,36 @@ class LoginWallError(Exception):
     """Facebook is showing a login wall — the session is being rate-limited."""
 
 
+# Page states, checked in this order.
+AGE_GATED = re.compile(r"log in to view this 18\+ content|18\+ content", re.I)
+UNAVAILABLE = re.compile(r"this page isn.t available at the moment|something went wrong", re.I)
+DELETED = re.compile(r"page not found|this content isn.t available|this page isn.t available\b(?! at the moment)", re.I)
+ABOUT_READY = ("Contact and basic info", "No contact info")
+
+
+def classify_page(page_text: str, html: str) -> str | None:
+    """'age_gated' | 'unavailable' | 'deleted' | 'about' | 'login_wall' | None (still loading)."""
+    if AGE_GATED.search(page_text):
+        return "age_gated"
+    if any(marker in page_text for marker in ABOUT_READY):
+        return "about"
+    if UNAVAILABLE.search(page_text):
+        return "unavailable"
+    if DELETED.search(page_text):
+        return "deleted"
+    if "Log in to Facebook" in page_text or "log_in_to_facebook" in html:
+        return "login_wall"
+    return None
+
+
 def extract_email(html: str) -> str:
+    """The page's contact address: skips Facebook's own addresses and junk."""
     for m in EMAIL_RE.finditer(html):
         em = m.group(0).lower()
-        if not any(d in em for d in SKIP_DOMAINS):
-            return em
+        domain = em.rsplit("@", 1)[1]
+        if any(d in domain for d in SKIP_DOMAINS) or "facebook" in domain or text.email_problem(em):
+            continue
+        return em
     return ""
 
 
@@ -225,8 +263,10 @@ class Browser:
                 return tab["webSocketDebuggerUrl"]
         return ""
 
-    def fetch_about_email(self, tab_id: str, fb_id: str) -> str:
-        """Open facebook.com/<fb_id>/about, wait for the About section, return its email.
+    def fetch_about_email(self, tab_id: str, fb_id: str) -> tuple[str, str]:
+        """Open facebook.com/<fb_id>/about and return (email, status).
+
+        status: found | no_email | age_gated | deleted | unavailable | timeout.
 
         Login-wall detection is content-based, not URL-based: vanity URLs pass
         through a /login redirect on the way, so the URL alone gives false positives.
@@ -234,13 +274,13 @@ class Browser:
         import websocket  # websocket-client
 
         url = f"https://www.facebook.com/{fb_id}/about"
-        email = ""
+        email, status = "", "timeout"
         try:
             ws = websocket.create_connection(self.ws_url(tab_id), timeout=10,
                                              origin=f"http://localhost:{self.port}")
         except Exception as exc:
             log.warning(f"  CDP connect error for {fb_id}: {exc}")
-            return ""
+            return "", "timeout"
 
         msg_id = 0
 
@@ -271,15 +311,15 @@ class Browser:
                 }).get("result", {}).get("value", "")
                 if not html:
                     continue
-                text = BeautifulSoup(html, "html.parser").get_text(" ")
-                if (("Log in to Facebook" in text or "log_in_to_facebook" in html)
-                        and "Contact and basic info" not in text
-                        and "No contact info" not in text):
+                state = classify_page(BeautifulSoup(html, "html.parser").get_text(" "), html)
+                if state == "login_wall":
                     raise LoginWallError("Facebook is showing a login wall — being rate-limited.")
-                if any(marker in text for marker in (
-                        "Contact and basic info", "No contact info",
-                        "Page not found", "This content isn")):
+                if state == "about":
                     email = extract_email(html)
+                    status = "found" if email else "no_email"
+                    break
+                if state in ("age_gated", "unavailable", "deleted"):
+                    status = state
                     break
         except LoginWallError:
             raise
@@ -290,7 +330,7 @@ class Browser:
                 ws.close()
             except Exception:
                 pass
-        return email
+        return email, status
 
 
 # ── Runner ───────────────────────────────────────────────────────────────────
@@ -313,7 +353,7 @@ def select_targets(conn: sqlite3.Connection, *, city: str | None = None,
     return conn.execute(sql, params).fetchall()
 
 
-def run(conn: sqlite3.Connection, *, delay: float = DEFAULT_DELAY, limit: int | None = None,
+def run(conn: sqlite3.Connection, *, delay: float = DEFAULT_DELAY, limit: int | None = DEFAULT_LIMIT,
         city: str | None = None, retry_failed: bool = False, use_chrome: bool = False) -> dict:
     total, hits = conn.execute("SELECT COUNT(*), SUM(email != '') FROM fb_attempts").fetchone()
     if total:
@@ -330,7 +370,7 @@ def run(conn: sqlite3.Connection, *, delay: float = DEFAULT_DELAY, limit: int | 
         log.info("Nothing to do. Use --retry-failed to re-attempt empty results.")
         return {"checked": 0, "filled": 0}
 
-    checked = filled = 0
+    checked = filled = unavailable_streak = 0
     stopped_reason = ""
     with Browser(use_chrome=use_chrome) as browser:
         tab_id = browser.pick_tab()
@@ -340,22 +380,42 @@ def run(conn: sqlite3.Connection, *, delay: float = DEFAULT_DELAY, limit: int | 
                 fb_id = row["restaurant_id"].strip()
                 log.info(f"[{i}/{len(targets)}] {row['name']}  (FB: {fb_id})")
                 try:
-                    email = browser.fetch_about_email(tab_id, fb_id)
+                    email, status = browser.fetch_about_email(tab_id, fb_id)
+                    if status == "unavailable":
+                        log.info(f"  …  page unavailable (likely rate limiting) — pausing {UNAVAILABLE_PAUSE}s, then retrying once")
+                        time.sleep(UNAVAILABLE_PAUSE)
+                        email, status = browser.fetch_about_email(tab_id, fb_id)
                 except LoginWallError as exc:
                     stopped_reason = str(exc)
                     log.error(f"  ⚠  {exc}\n  Stopping. Re-run later — it picks up from here.")
                     break
+                if status in ("unavailable", "timeout"):
+                    unavailable_streak += 1
+                    log.info(f"  –  {status}; not recorded, it will be retried next run")
+                    if unavailable_streak >= MAX_UNAVAILABLE_IN_A_ROW:
+                        stopped_reason = "rate limited"
+                        log.error("  ⚠  Several pages in a row unavailable — Facebook is rate-limiting. Stopping.")
+                        break
+                    time.sleep(delay)
+                    continue
+                unavailable_streak = 0
                 checked += 1
+                if email and text.email_problem(email):
+                    log.info(f"  ✗  {email}: {text.email_problem(email)}")
+                    email = ""
                 with db.transaction(conn):
-                    db.record_fb_attempt(conn, fb_id, email)
+                    db.record_fb_attempt(conn, fb_id, email, status if status != "found" or email else "no_email")
                     if email:
                         db.set_email(conn, row["id"], email, "facebook")
+                    if status in ("deleted", "age_gated"):
+                        conn.execute("UPDATE restaurants SET social_status = ? WHERE id = ? AND social_status = ''",
+                                     (status, row["id"]))
                 if email:
                     filled += 1
                     log.info(f"  ✉  {email}")
                 else:
-                    log.info("  –  no email found")
-                time.sleep(delay)
+                    log.info(f"  –  {status.replace('_', ' ')}")
+                time.sleep(delay * random.uniform(0.7, 1.3))
         except KeyboardInterrupt:
             log.warning("\n⚠  Interrupted — progress so far is saved.")
 

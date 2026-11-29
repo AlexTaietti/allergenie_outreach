@@ -1,12 +1,18 @@
 # Copy to config/smtp.txt (gitignored) and fill in.
-SMTP_HOST=smtp.example.com
+# Send from your real mailbox (not a bulk-mail tool), with SPF, DKIM and DMARC passing.
+SMTP_HOST=smtp.yourprovider.com
 SMTP_PORT=587
-# tls = STARTTLS on port 587 (most common), ssl = SSL/TLS on port 465
+# SMTP_SECURITY: tls = STARTTLS on port 587 (most common), ssl = SSL/TLS on port 465
 SMTP_SECURITY=tls
-SMTP_USER=you@example.com
+SMTP_USER=alex@allergenie.co.uk
 SMTP_PASS=yourpassword
-FROM_NAME=Your Name
-FROM_EMAIL=you@example.com
-SUBJECT=Your subject line
-# Address for the List-Unsubscribe header (defaults to FROM_EMAIL)
+# Optional — default to the [sender] in config/outreach.toml
+FROM_NAME=
+FROM_EMAIL=
 UNSUBSCRIBE_EMAIL=
+# IMAP, for `outreach inbox` (replies, bounces, opt-outs). User/password default to SMTP's.
+IMAP_HOST=imap.yourprovider.com
+IMAP_PORT=993
+IMAP_USER=
+IMAP_PASS=
+IMAP_FOLDER=INBOX

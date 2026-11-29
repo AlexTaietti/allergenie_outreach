@@ -8,8 +8,6 @@ from outreach.settings import Settings
 def settings(tmp_path, monkeypatch):
     root = tmp_path / "project"
     (root / "config").mkdir(parents=True)
-    (root / "config" / "email_template.html").write_text(
-        "<html><head><style>p{color:red}</style></head><body><p>Hello there,</p><p>Bye</p></body></html>")
     monkeypatch.setenv("OUTREACH_ROOT", str(root))
     s = Settings(root=root, db_path=root / "data" / "outreach.db")
     s.ensure_dirs()
@@ -28,8 +26,25 @@ def conn(settings):
 def smtp_config(settings):
     settings.smtp_config.write_text(
         "SMTP_HOST=smtp.test\nSMTP_PORT=587\nSMTP_SECURITY=tls\nSMTP_USER=me@allergenie.test\n"
-        "SMTP_PASS=secret\nFROM_NAME=Me\nFROM_EMAIL=me@allergenie.test\nSUBJECT=Hi\n")
+        "SMTP_PASS=secret\nFROM_NAME=Me\nFROM_EMAIL=me@allergenie.test\n")
     return settings.smtp_config
+
+
+@pytest.fixture
+def cfg():
+    from outreach import appconfig
+    return appconfig.parse({
+        "sending": {"daily_limit": 3, "working_days": [1, 2, 3, 4, 5, 6, 7], "working_hours": ["00:00", "23:59"],
+                    "min_gap_minutes": 12, "max_gap_minutes": 12, "min_sends_for_bounce_check": 4,
+                    "max_bounce_rate": 0.25, "no_link_share": 0.5, "followup_after_days": [4, 7]},
+        "qualify": {"chain_domain_rows": 5, "chain_name_rows": 4, "known_chains": ["nando's", "wagamama"],
+                    "competitor_markers": ["filter by allergen"]},
+    })
+
+
+def qualify_all(conn, cfg):
+    from outreach import qualify
+    return qualify.run(conn, cfg)
 
 
 def add_restaurant(conn, n, scraped=True, **fields):

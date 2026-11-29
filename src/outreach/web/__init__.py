@@ -1,4 +1,4 @@
-"""Flask web interface for browsing and managing the pipeline data.
+"""Flask web interface for managing leads, reviewing drafts and running the pipeline.
 
 Start it with `outreach web` and open http://127.0.0.1:5000. It binds to
 localhost by default: there is no login, so don't expose it to a network.
@@ -15,20 +15,28 @@ from urllib.parse import urlencode
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from outreach import db, export
+from outreach import appconfig, db, drafts, export, qualify
 from outreach.jobs import JOB_KINDS, JobError, JobRunner
 from outreach.mailer import sender
-from outreach.mailer.config import ConfigError, load_body, load_config
-from outreach.scrapers.website import candidate_emails
+from outreach.mailer.config import ConfigError, load_config
+from outreach.scrapers.website import attempt_for, candidate_emails
 from outreach.settings import Settings, get_settings
 
 PAGE_SIZE = 50
+REVIEW_PAGE_SIZE = 15
 
 SORTS = {
+    "score": "COALESCE(r.final_score, -99) DESC, r.id",
     "name": "r.name COLLATE NOCASE",
     "city": "r.city COLLATE NOCASE, r.name COLLATE NOCASE",
     "updated": "r.updated_at DESC",
     "id": "r.id",
+}
+
+STATE_LABELS = {
+    "new": "New", "scored": "Scored, no email", "email_found": "Email found", "drafted": "Drafted",
+    "approved": "Approved", "sent": "Sent", "followed_up": "Followed up", "replied": "Replied",
+    "bounced": "Bounced", "unsubscribed": "Unsubscribed", "disqualified": "Disqualified",
 }
 
 
@@ -48,11 +56,13 @@ def restaurant_filters(args) -> tuple[str, list, dict]:
         "q": (args.get("q") or "").strip(),
         "city": (args.get("city") or "").strip(),
         "stage": args.get("stage") or "scraped",
+        "state": args.get("state") or "",
+        "tier": args.get("tier") or "",
         "email": args.get("email") or "",
-        "send": args.get("send") or "",
         "source": args.get("source") or "",
         "verification": args.get("verification") or "",
-        "dnc": args.get("dnc") or "",
+        "flag": (args.get("flag") or "").strip(),
+        "reason": (args.get("reason") or "").strip(),
     }
     where, params = [], []
     if f["q"]:
@@ -67,18 +77,20 @@ def restaurant_filters(args) -> tuple[str, list, dict]:
         where.append("r.detail_scraped_at IS NOT NULL")
     elif f["stage"] == "stub":
         where.append("r.detail_scraped_at IS NULL")
+    if f["state"] in STATE_LABELS:
+        where.append(f"({db.STATE_SQL}) = ?")
+        params.append(f["state"])
+    elif f["state"] == "qualified":
+        where.append(db.QUALIFIES_SQL)
+    if f["tier"] in ("A", "B", "C"):
+        where.append(f"r.fit_tier = ? AND {db.QUALIFIES_SQL}")
+        params.append(f["tier"])
     if f["email"] == "has":
         where.append("r.email != ''")
     elif f["email"] == "none":
         where.append("r.email = ''")
     elif f["email"] == "none_with_website":
         where.append("r.email = '' AND r.website != ''")
-    if f["send"] == "sent":
-        where.append("r.email IN (SELECT email FROM email_sends WHERE status = 'sent')")
-    elif f["send"] == "failed":
-        where.append("r.email IN (SELECT email FROM email_sends WHERE status = 'failed')")
-    elif f["send"] == "unsent":
-        where.append("r.email != '' AND r.email NOT IN (SELECT email FROM email_sends WHERE status = 'sent')")
     if f["source"]:
         where.append("r.email_source = ?")
         params.append(f["source"])
@@ -87,10 +99,12 @@ def restaurant_filters(args) -> tuple[str, list, dict]:
     elif f["verification"]:
         where.append("r.email IN (SELECT email FROM email_verifications WHERE status = ?)")
         params.append(f["verification"])
-    if f["dnc"] == "1":
-        where.append("r.do_not_contact = 1")
-    elif f["dnc"] == "0":
-        where.append("r.do_not_contact = 0")
+    if f["flag"]:
+        where.append("r.flags LIKE ?")
+        params.append(f"%{f['flag']}%")
+    if f["reason"]:
+        where.append("r.disqualified LIKE ?")
+        params.append(f"{f['reason']}%")
     return " AND ".join(where), params, f
 
 
@@ -103,6 +117,9 @@ def create_app(settings: Settings | None = None) -> Flask:
     runner = JobRunner(settings)
     runner.reconcile()
     app.extensions["job_runner"] = runner
+
+    def cfg() -> appconfig.AppConfig:
+        return appconfig.load(settings.app_config_path)
 
     # ── Request plumbing ──────────────────────────────────────────────────────
 
@@ -133,57 +150,72 @@ def create_app(settings: Settings | None = None) -> Flask:
     def inject():
         def page_url(**changes):
             args = {k: v for k, v in request.args.items()}
-            args.update({k: v for k, v in changes.items()})
+            args.update(changes)
             args = {k: v for k, v in args.items() if v not in (None, "")}
             return f"{request.path}?{urlencode(args)}"
 
-        running = get_db().execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running', 'stopping')").fetchone()[0]
-        return {"csrf_token": csrf_token, "page_url": page_url, "running_jobs": running}
+        conn = get_db()
+        return {
+            "csrf_token": csrf_token, "page_url": page_url, "state_labels": STATE_LABELS,
+            "running_jobs": conn.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running', 'stopping')").fetchone()[0],
+            "to_review": conn.execute("SELECT COUNT(*) FROM drafts WHERE status = 'draft'").fetchone()[0],
+        }
 
     @app.template_filter("num")
     def num(value):
         return f"{value or 0:,}"
 
+    @app.template_filter("fromjson")
+    def fromjson(value):
+        return json.loads(value) if value else []
+
+    @app.template_filter("blocking")
+    def blocking(flags):
+        return [f for f in flags if f.startswith("✗")]
+
     @app.template_filter("when")
     def when(value):
         return f"{value} UTC" if value else "before migration"
 
-    @app.template_filter("fromjson")
-    def fromjson(value):
-        return json.loads(value) if value else []
+    def back(default: str) -> str:
+        return _safe_next(request.form.get("next")) or default
 
     # ── Dashboard ─────────────────────────────────────────────────────────────
 
     @app.get("/")
     def dashboard():
         conn = get_db()
+        c = cfg()
         stats = db.pipeline_stats(conn)
-        stats["pending"] = sender.count_pending(conn)
-        cities = conn.execute("""
-            SELECT city, COUNT(*) AS restaurants, SUM(email != '') AS with_email,
-                   SUM(email IN (SELECT email FROM email_sends WHERE status = 'sent')) AS sent
-            FROM restaurants WHERE detail_scraped_at IS NOT NULL AND city != ''
-            GROUP BY city COLLATE NOCASE ORDER BY restaurants DESC LIMIT 15""").fetchall()
+        states = dict(conn.execute(f"SELECT {db.STATE_SQL} AS state, COUNT(*) FROM restaurants r "
+                                   "WHERE detail_scraped_at IS NOT NULL GROUP BY state").fetchall())
+        tiers = dict(conn.execute(f"SELECT fit_tier, COUNT(*) FROM restaurants r WHERE fit_tier != '' "
+                                  f"AND {db.QUALIFIES_SQL} AND email != '' GROUP BY fit_tier").fetchall())
+        bounced, sent_n, rate = sender.bounce_stats(conn)
+        open_, why = sender.window(c)
+        sending = {"today": sender.sent_today(conn, c), "limit": c.sending.daily_limit, "open": open_,
+                   "why": why, "approved": len(sender.queue(conn)), "bounced": bounced, "sent": sent_n,
+                   "rate": rate, "paused": sender.bounce_pause(conn, c)}
         jobs = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 5").fetchall()
-        return render_template("dashboard.html", stats=stats, cities=cities, jobs=jobs)
+        reasons = qualify.disqualification_summary(conn, 12)
+        scored = conn.execute("SELECT COUNT(*) FROM restaurants WHERE final_score IS NOT NULL").fetchone()[0]
+        return render_template("dashboard.html", stats=stats, states=states, tiers=tiers, sending=sending,
+                               jobs=jobs, reasons=reasons, scored=scored)
 
-    # ── Restaurants ───────────────────────────────────────────────────────────
+    # ── Leads ─────────────────────────────────────────────────────────────────
 
     @app.get("/restaurants")
     def restaurants():
         conn = get_db()
         where, params, filters = restaurant_filters(request.args)
-        sort = request.args.get("sort", "id")
-        order = SORTS.get(sort, SORTS["id"])
+        sort = request.args.get("sort", "score")
+        order = SORTS.get(sort, SORTS["score"])
         page = max(1, request.args.get("page", 1, type=int))
         where_sql = f"WHERE {where}" if where else ""
         total = conn.execute(f"SELECT COUNT(*) FROM restaurants r {where_sql}", params).fetchone()[0]
         rows = conn.execute(f"""
-            SELECT r.*, s.status AS send_status, v.status AS verification,
-                   (SELECT COUNT(*) FROM restaurants r2 WHERE r2.email = r.email AND r.email != '') AS email_shared,
-                   (r.email IN (SELECT email FROM suppressions)) AS suppressed
+            SELECT r.*, {db.STATE_SQL} AS state, v.status AS verification
             FROM restaurants r
-            LEFT JOIN email_sends s ON s.email = r.email AND r.email != ''
             LEFT JOIN email_verifications v ON v.email = r.email AND r.email != ''
             {where_sql} ORDER BY {order} LIMIT ? OFFSET ?""",
             [*params, PAGE_SIZE, (page - 1) * PAGE_SIZE]).fetchall()
@@ -195,7 +227,7 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     @app.get("/restaurants/export.csv")
     def restaurants_export():
-        where, params, filters = restaurant_filters(request.args)
+        where, params, _ = restaurant_filters(request.args)
         body = export.restaurants_csv(get_db(), where, params, include_stubs=True)
         return Response("﻿" + body, mimetype="text/csv", headers={
             "Content-Disposition": "attachment; filename=restaurants.csv"})
@@ -211,39 +243,49 @@ def create_app(settings: Settings | None = None) -> Flask:
     @app.get("/restaurants/<int:pk>")
     def restaurant(pk: int):
         conn = get_db()
-        r = db.get_restaurant(conn, pk)
+        r = conn.execute(f"SELECT r.*, {db.STATE_SQL} AS state FROM restaurants r WHERE r.id = ?", (pk,)).fetchone()
         if not r:
             abort(404)
         email = r["email"]
+        one = lambda sql, *a: conn.execute(sql, a).fetchone()  # noqa: E731
         ctx = {
             "r": r,
-            "send": conn.execute("SELECT * FROM email_sends WHERE email = ?", (email,)).fetchone() if email else None,
-            "verification": conn.execute("SELECT * FROM email_verifications WHERE email = ?", (email,)).fetchone() if email else None,
-            "suppressed": conn.execute("SELECT * FROM suppressions WHERE email = ?", (email,)).fetchone() if email else None,
+            "send": one("SELECT * FROM email_sends WHERE email = ?", email) if email else None,
+            "verification": one("SELECT * FROM email_verifications WHERE email = ?", email) if email else None,
+            "suppressed": one("SELECT * FROM suppressions WHERE email = ?", email) if email else None,
             "shared": conn.execute("SELECT id, name, city FROM restaurants WHERE email = ? AND id != ? LIMIT 50",
                                    (email, pk)).fetchall() if email else [],
-            "web_attempt": conn.execute("SELECT * FROM website_attempts WHERE url_key = ?",
-                                        (db.website_key(r["website"]),)).fetchone() if r["website"] else None,
-            "fb_attempt": conn.execute("SELECT * FROM fb_attempts WHERE fb_id = ?",
-                                       (r["restaurant_id"],)).fetchone() if r["restaurant_id"] else None,
+            "same_name": conn.execute(
+                "SELECT id, name, city, email FROM restaurants WHERE normalised_name = ? AND id != ? "
+                "AND normalised_name != '' LIMIT 20", (r["normalised_name"], pk)).fetchall(),
+            "web_attempt": attempt_for(conn, r["website"]) if r["website"] else None,
+            "fb_attempt": one("SELECT * FROM fb_attempts WHERE fb_id = ?", r["restaurant_id"]) if r["restaurant_id"] else None,
             "candidates": candidate_emails(conn, r["website"]) if r["website"] else [],
+            "drafts": conn.execute("SELECT * FROM drafts WHERE restaurant_id = ? ORDER BY id DESC", (pk,)).fetchall(),
             "fields": db.EDITABLE_FIELDS,
+            "business_types": db.BUSINESS_TYPES,
+            "social_statuses": db.SOCIAL_STATUSES,
         }
         return render_template("restaurant.html", **ctx)
+
+    def _requalify(conn, pk):
+        """Re-score the edited lead (and its chain/contacted checks) straight away."""
+        qualify.rescore(conn, cfg(), [pk])
 
     @app.post("/restaurants/<int:pk>")
     def restaurant_update(pk: int):
         conn = get_db()
         if not db.get_restaurant(conn, pk):
             abort(404)
-        changes = {f: request.form.get(f, "") for f in db.EDITABLE_FIELDS if f in request.form}
+        changes = {f: request.form.get(f, "") for f in db.EDITABLE_FIELDS + db.REVIEW_FIELDS if f in request.form}
         changes["do_not_contact"] = request.form.get("do_not_contact") == "on"
         if changes.get("email") and "@" not in changes["email"]:
             flash("That doesn't look like an email address — not saved.", "error")
             return redirect(url_for("restaurant", pk=pk))
         with db.transaction(conn):
             db.update_restaurant(conn, pk, changes)
-        flash("Saved.", "ok")
+        _requalify(conn, pk)
+        flash("Saved and re-scored.", "ok")
         return redirect(url_for("restaurant", pk=pk))
 
     @app.post("/restaurants/<int:pk>/email")
@@ -254,8 +296,146 @@ def create_app(settings: Settings | None = None) -> Flask:
         email = request.form.get("email", "")
         with db.transaction(conn):
             db.set_email(conn, pk, email, "manual" if email else "")
+        _requalify(conn, pk)
         flash(f"Email set to {email}." if email else "Email cleared.", "ok")
         return redirect(url_for("restaurant", pk=pk))
+
+    @app.post("/restaurants/<int:pk>/manual")
+    def restaurant_manual(pk: int):
+        conn = get_db()
+        status = request.form.get("manual_status", "")
+        if status not in ("", "include", "exclude"):
+            abort(400)
+        with db.transaction(conn):
+            db.update_restaurant(conn, pk, {"manual_status": status})
+        _requalify(conn, pk)
+        flash({"include": "Included despite the rules.", "exclude": "Excluded.",
+               "": "Back to the automatic rules."}[status], "ok")
+        return redirect(back(url_for("restaurant", pk=pk)))
+
+    @app.post("/restaurants/<int:pk>/draft")
+    def restaurant_draft(pk: int):
+        conn = get_db()
+        lead = conn.execute("SELECT * FROM restaurants WHERE id = ?", (pk,)).fetchone()
+        if not lead:
+            abort(404)
+        kind = request.form.get("kind", "initial")
+        with db.transaction(conn):
+            if kind == "form":
+                findings, sites = drafts._context(conn, dict(lead))
+                draft_id = drafts.save(conn, dict(lead), drafts.compose_form(dict(lead), cfg(), findings=findings,
+                                                                               sites=sites), cfg(), kind="form", email="")
+            else:
+                made = drafts.eligible_leads(conn, min_tier="C", lead_ids=[pk])
+                if not made:
+                    flash("Can't draft this lead: it needs an email and must qualify, with no draft or send "
+                          "for this business yet.", "error")
+                    return redirect(url_for("restaurant", pk=pk))
+                findings, sites = drafts._context(conn, made[0])
+                draft_id = drafts.save(conn, made[0], drafts.compose(made[0], cfg(), findings=findings, sites=sites), cfg())
+        return redirect(url_for("review", status="draft") + f"#d{draft_id}")
+
+    @app.post("/restaurants/<int:pk>/outcome")
+    def restaurant_outcome(pk: int):
+        conn = get_db()
+        r = db.get_restaurant(conn, pk)
+        if not r or not r["email"]:
+            abort(400)
+        outcome = request.form.get("outcome", "")
+        with db.transaction(conn):
+            if outcome == "clear":
+                db.clear_outcome(conn, r["email"])
+            elif outcome in db.OUTCOMES:
+                db.record_outcome(conn, r["email"], outcome)
+            else:
+                abort(400)
+        flash("Outcome cleared." if outcome == "clear" else f"Marked {outcome}."
+              + (" The address is suppressed." if outcome in ("unsubscribed", "bounced") else ""), "ok")
+        return redirect(back(url_for("restaurant", pk=pk)))
+
+    # ── Review queue ──────────────────────────────────────────────────────────
+
+    @app.get("/review")
+    def review():
+        conn = get_db()
+        c = cfg()
+        status = request.args.get("status", "draft")
+        kind = request.args.get("kind", "")
+        page = max(1, request.args.get("page", 1, type=int))
+        where, params = ["d.status = ?"], [status]
+        if kind:
+            where.append("d.kind = ?")
+            params.append(kind)
+        order = "r.final_score DESC, d.id" if status == "draft" else "COALESCE(d.sent_at, d.approved_at, d.updated_at) DESC"
+        total = conn.execute(f"SELECT COUNT(*) FROM drafts d WHERE {' AND '.join(where)}", params).fetchone()[0]
+        rows = conn.execute(f"""
+            SELECT d.*, r.name, r.city, r.category, r.final_score, r.fit_tier, r.fit_reasons, r.business_type,
+                   r.website, r.email_source
+            FROM drafts d JOIN restaurants r ON r.id = d.restaurant_id
+            WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?""",
+            [*params, REVIEW_PAGE_SIZE, (page - 1) * REVIEW_PAGE_SIZE]).fetchall()
+        counts = dict(conn.execute("SELECT status, COUNT(*) FROM drafts GROUP BY status").fetchall())
+        open_, why = sender.window(c)
+        try:
+            load_config(settings, create=False)
+            mailbox_error = ""
+        except ConfigError as exc:
+            mailbox_error = str(exc)
+        sending = {"today": sender.sent_today(conn, c), "limit": c.sending.daily_limit, "open": open_, "why": why,
+                   "paused": sender.bounce_pause(conn, c), "rate": sender.bounce_stats(conn)[2]}
+        followups_due = conn.execute(
+            "SELECT COUNT(*) FROM drafts d WHERE d.kind = 'initial' AND d.status = 'sent' "
+            "AND julianday('now') - julianday(d.sent_at) >= ? AND NOT EXISTS (SELECT 1 FROM drafts f WHERE f.parent_id = d.id) "
+            "AND d.email NOT IN (SELECT email FROM email_sends WHERE outcome != '')",
+            (c.sending.followup_after_days[0],)).fetchone()[0]
+        briefs = {}
+        for row in rows:
+            if row["status"] in ("draft", "approved", "rejected", "blocked", "failed"):
+                lead = dict(db.get_restaurant(conn, row["restaurant_id"]))
+                findings, _ = drafts._context(conn, lead)
+                briefs[row["id"]] = drafts.brief(lead, dict(row), c, findings)
+        return render_template("review.html", rows=rows, total=total, page=page, briefs=briefs,
+                               pages=max(1, ceil(total / REVIEW_PAGE_SIZE)), status=status, kind=kind,
+                               counts=counts, sending=sending, mailbox_error=mailbox_error,
+                               kinds=JOB_KINDS, followups_due=followups_due, cfg=c)
+
+    @app.post("/review/<int:draft_id>")
+    def review_update(draft_id: int):
+        conn = get_db()
+        c = cfg()
+        row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if not row:
+            abort(404)
+        action = request.form.get("action", "save")
+        editable = row["status"] in ("draft", "rejected", "approved", "blocked", "failed")
+        with db.transaction(conn):
+            if editable and "body" in request.form:
+                drafts.update_draft(conn, draft_id, request.form.get("subject", row["subject"]),
+                                    request.form["body"], c)
+            if action == "approve":
+                if row["status"] in ("approved", "blocked", "failed"):
+                    conn.execute("UPDATE drafts SET status = 'draft' WHERE id = ?", (draft_id,))
+                problems = drafts.approve(conn, draft_id, c)
+                if problems:
+                    flash(f"Not approved: {'; '.join(problems)}", "error")
+                else:
+                    flash("Approved — it'll go out with the next send run.", "ok")
+            elif action == "reject":
+                drafts.set_status(conn, draft_id, "rejected")
+                flash("Rejected.", "ok")
+            elif action == "unapprove":
+                drafts.set_status(conn, draft_id, "draft")
+                flash("Moved back to drafts.", "ok")
+            elif action == "mark_sent" and row["kind"] == "form":
+                drafts.set_status(conn, draft_id, "sent")
+                flash("Recorded as sent through the contact form.", "ok")
+            elif action == "save":
+                flash("Saved.", "ok")
+        return redirect(back(url_for("review")) + f"#d{draft_id}")
+
+    @app.get("/outreach")
+    def outreach():
+        return redirect(url_for("review"))
 
     # ── Emails ────────────────────────────────────────────────────────────────
 
@@ -275,8 +455,8 @@ def create_app(settings: Settings | None = None) -> Flask:
         base = f"""
             SELECT r.email, COUNT(*) AS restaurants, MIN(r.id) AS first_id, MIN(r.name) AS name,
                    GROUP_CONCAT(DISTINCT r.email_source) AS sources, MAX(r.do_not_contact) AS dnc,
-                   s.status AS send_status, s.updated_at AS sent_at, v.status AS verification,
-                   (sp.email IS NOT NULL) AS suppressed
+                   s.status AS send_status, s.updated_at AS sent_at, s.outcome AS outcome,
+                   v.status AS verification, (sp.email IS NOT NULL) AS suppressed
             FROM restaurants r
             LEFT JOIN email_sends s ON s.email = r.email
             LEFT JOIN email_verifications v ON v.email = r.email
@@ -293,6 +473,9 @@ def create_app(settings: Settings | None = None) -> Flask:
             outer.append("suppressed")
         elif status == "malformed":
             outer.append("NOT plausible_email(email)")
+        elif status in ("replied", "bounced", "unsubscribed"):
+            outer.append("outcome = ?")
+            params.append(status)
         elif status in ("invalid", "no_mx", "valid", "catch_all", "error"):
             outer.append("verification = ?")
             params.append(status)
@@ -329,52 +512,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                 flash(f"Removed {email} from {n} restaurant(s) and suppressed it.", "ok")
             else:
                 abort(400)
-        return redirect(_safe_next(request.form.get("next")) or url_for("emails"))
-
-    # ── Outreach ──────────────────────────────────────────────────────────────
-
-    @app.get("/outreach")
-    def outreach():
-        conn = get_db()
-        try:
-            config, config_error = load_config(settings, create=False), None
-        except ConfigError as exc:
-            config, config_error = None, str(exc)
-        template = settings.template_html.read_text(encoding="utf-8") if settings.template_html.exists() else ""
-        recent = conn.execute("""
-            SELECT s.*, (SELECT name FROM restaurants WHERE email = s.email LIMIT 1) AS name
-            FROM email_sends s ORDER BY s.updated_at = '', s.updated_at DESC, s.rowid DESC LIMIT 15""").fetchall()
-        return render_template(
-            "outreach.html", config=config.public() if config else None, config_error=config_error,
-            config_path=settings.smtp_config, template=template, template_path=settings.template_html,
-            pending=sender.count_pending(conn), next_up=sender.pending(conn, limit=10), recent=recent,
-            send_kind=JOB_KINDS["send"], test_kind=JOB_KINDS["send-test"])
-
-    @app.get("/outreach/preview")
-    def outreach_preview():
-        if not settings.template_html.exists():
-            return Response("<p>No template yet.</p>", mimetype="text/html")
-        resp = Response(settings.template_html.read_text(encoding="utf-8"), mimetype="text/html")
-        resp.headers["Content-Security-Policy"] = "script-src 'none'"
-        return resp
-
-    @app.get("/outreach/preview.txt")
-    def outreach_preview_text():
-        try:
-            _, plain = load_body(settings)
-        except ConfigError as exc:
-            plain = str(exc)
-        return Response(plain, mimetype="text/plain")
-
-    @app.post("/outreach/template")
-    def outreach_template():
-        body = request.form.get("template", "")
-        if not body.strip():
-            flash("The template can't be empty.", "error")
-        else:
-            settings.template_html.write_text(body.replace("\r\n", "\n"), encoding="utf-8")
-            flash("Template saved.", "ok")
-        return redirect(url_for("outreach") + "#template")
+        return redirect(back(url_for("emails")))
 
     # ── Jobs ──────────────────────────────────────────────────────────────────
 
@@ -391,7 +529,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             job_id = runner.start(kind, request.form.get)
         except JobError as exc:
             flash(str(exc), "error")
-            return redirect(_safe_next(request.form.get("next")) or url_for("jobs"))
+            return redirect(back(url_for("jobs")))
         return redirect(url_for("job", job_id=job_id))
 
     @app.get("/jobs/<int:job_id>")

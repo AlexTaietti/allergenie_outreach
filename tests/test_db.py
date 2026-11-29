@@ -17,7 +17,7 @@ def test_website_key():
 def test_plausible_email():
     assert db.plausible_email("Info@Venue.co.uk")
     assert db.plausible_email("djfunk80.com@gmail.com")
-    for junk in ["vendor.@sparkware.10e12c47.js", "logo@2x.png", "abc@sentry.io",
+    for junk in ["vendor.@sparkware.10e12c47.js", "logo@2x.png", "abc@sentry.io", "privacy@linktr.ee",
                  "a..b@c.com", "no-at-sign", "x@localhost"]:
         assert not db.plausible_email(junk), junk
 
@@ -66,3 +66,19 @@ def test_clear_email_everywhere_and_send_tracking(conn):
     assert db.get_restaurant(conn, a)["email"] == db.get_restaurant(conn, b)["email"] == ""
     row = conn.execute("SELECT * FROM email_sends").fetchone()
     assert (row["status"], row["attempts"]) == ("sent", 2)
+
+
+def test_migrates_a_version_1_database(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(db.SCHEMA)
+    old.execute("PRAGMA user_version=1")
+    old.execute("INSERT INTO restaurants (foodyas_url, name, created_at, updated_at) VALUES ('u', 'Old', '', '')")
+    old.commit()
+    old.close()
+    conn = db.connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    row = conn.execute("SELECT name, business_type, flags FROM restaurants").fetchone()
+    assert tuple(row) == ("Old", "unknown", "[]")
+    assert conn.execute("SELECT COUNT(*) FROM drafts").fetchone()[0] == 0
