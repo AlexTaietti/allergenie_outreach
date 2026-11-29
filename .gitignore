@@ -1,0 +1,15 @@
+venv
+.DS_Store
+.idea
+*.log
+
+# Data files (generated/cached)
+data/foodyas_uk_restaurants.csv
+data/foodyas_progress.json
+data/foodyas_web_attempts.json
+
+# Cache
+__pycache__
+
+# Credentials
+email/config.txt
