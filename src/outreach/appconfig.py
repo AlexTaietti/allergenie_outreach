@@ -35,7 +35,16 @@ class Sending:
     max_bounce_rate: float = 0.025
     min_sends_for_bounce_check: int = 40
     followup_after_days: tuple[int, int] = (4, 7)
-    no_link_share: float = 0.5
+    # A List-Unsubscribe header marks mail as bulk/marketing. Gmail/Yahoo require it
+    # only from ~5,000 emails a day; one-to-one outreach relies on the opt-out line.
+    list_unsubscribe_header: bool = False
+
+
+@dataclass(frozen=True)
+class Drafts:
+    short_share: float = 0.5        # share of first emails written in the short version (A/B test)
+    vary_text: bool = True          # rotate hand-written versions of the fixed paragraphs
+    first_email_link: bool = False  # demo link in the first email (otherwise it goes in the follow-up)
 
 
 @dataclass(frozen=True)
@@ -52,6 +61,7 @@ class AppConfig:
     sender: Sender = field(default_factory=Sender)
     sending: Sending = field(default_factory=Sending)
     qualify: Qualify = field(default_factory=Qualify)
+    drafts: Drafts = field(default_factory=Drafts)
     tiers: dict = field(default_factory=lambda: {"A": 9, "B": 6})
 
     def tier(self, score: int | None) -> str:
@@ -79,6 +89,7 @@ def parse(data: dict) -> AppConfig:
         sender=_section(Sender, data.get("sender", {})),
         sending=_section(Sending, data.get("sending", {})),
         qualify=_section(Qualify, data.get("qualify", {})),
+        drafts=_section(Drafts, data.get("drafts", {})),
         tiers=data.get("tiers", {"A": 9, "B": 6}),
     )
 

@@ -1,6 +1,7 @@
 """Send approved drafts — and only approved drafts — safely.
 
-  * one recipient per email, plain text, no tracking pixels, from your real mailbox
+  * one recipient per email, plain text, no tracking pixels, from your real mailbox,
+    no List-Unsubscribe header unless configured (it marks mail as bulk)
   * only in working hours on working days (config/outreach.toml [sending])
   * at most `daily_limit` per day (warm-up: 5–10/day for two weeks, then 10–20, 20–40)
   * spread through the day: a random 12–35 minute gap between emails, so a run is
@@ -148,7 +149,8 @@ def build_message(config: SmtpConfig, cfg: AppConfig, to: str, subject: str, bod
     msg["To"] = to
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = f"<{uuid.uuid4()}@{from_email.split('@')[-1]}>"
-    msg["List-Unsubscribe"] = f"<mailto:{config.unsubscribe_email(cfg)}?subject=unsubscribe>"
+    if cfg.sending.list_unsubscribe_header:
+        msg["List-Unsubscribe"] = f"<mailto:{config.unsubscribe_email(cfg)}?subject=unsubscribe>"
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to

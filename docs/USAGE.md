@@ -142,13 +142,30 @@ Writes emails into the review queue. Sends nothing.
 | `--forms` | — | Instead: contact-form messages for good leads with no email (no subject or opt-out, ≤ 1,400 characters, link as plain text) |
 
 Each business gets one draft. Leads sharing a business email domain or a name
-are skipped once one has a draft. Email structure: subject "Allergen info for
-{name}"; "Hi {name} team,"; "I run Allergenie, a digital allergen menu for
-{segment}." plus one allergen sentence for that cuisine; how it works;
-compliance and staff; up to 2 tailored lines; "I'd be happy to set it up for
-you." with the demo link; "Would you be open to a quick 15-minute call?"; then
-the opt-out line and signature. Half of the emails (`no_link_share`) have no
-link and offer a demo instead.
+are skipped once one has a draft.
+
+**Full version** (the playbook structure): subject "Allergen info for {name}";
+"Hi {name} team,"; "I run Allergenie, a digital allergen menu for {segment}."
+plus one allergen sentence for that cuisine; how it works; compliance and staff;
+up to 2 tailored lines; "I'd be happy to set it up for you. Would it be useful if I
+sent over a short demo?"; then the opt-out line and signature. About 220–255 words.
+
+**Short version** (about 105–135 words): the same opening, how it works and the
+compliance point in two sentences, at most 1 tailored line (only if it still fits
+in 135 words), and the same close.
+
+Deliverability choices, all in the `[drafts]` section of `config/outreach.toml`:
+- `short_share` (0.5): an A/B split between the short and full versions. The
+  dashboard's **Which version gets replies** card compares reply, opt-out and
+  bounce rates. Wait for 100+ sends per version before deciding.
+- `vary_text` (true): the fixed paragraphs come in 2–3 hand-written versions
+  (full a/b/c, short a/b), so emails don't all share the same 150 words. Full
+  version **a** is the playbook's exact text.
+- `first_email_link` (false): first emails offer a demo instead of linking to
+  it. The follow-up carries the demo link.
+
+Each lead's version is chosen deterministically, so redrafting gives the same
+email, and recorded in `drafts.variant` (e.g. `short-b`, `full-a`, `full-a-link`).
 
 The linter blocks approval on a price, "free"/"trial", more than one link, HTML
 or images, "keeps you compliant"/"required by law", or unfilled placeholders. It
@@ -161,7 +178,10 @@ warns on specific nut names or flattery.
 ### `outreach send`
 
 Sends **approved** drafts only. Each email is plain text to a single recipient,
-sent from your mailbox with no tracking. It sends only in working hours on
+sent from your mailbox with no tracking. There's no `List-Unsubscribe` header:
+it marks mail as bulk, and Gmail and Yahoo only require it from about 5,000
+emails a day. The opt-out line in the body does that job; switch the header on
+with `list_unsubscribe_header = true`. It sends only in working hours on
 working days, at most `daily_limit` a day, spacing emails `min_gap_minutes`–
 `max_gap_minutes` apart, so leave the run going. It pauses if hard bounces
 exceed `max_bounce_rate`. Follow-ups thread onto the first email (`Re:`,
@@ -207,9 +227,22 @@ Auto-replies and soft bounces are ignored. The first run looks back `--days`
 
 | File | What |
 |------|------|
-| `config/outreach.toml` | Product (demo link; price kept out of emails), sender, sending limits and hours, qualification rules (known chains, competitor markers, thresholds), tiers |
+| `config/outreach.toml` | Product (demo link; price kept out of emails), sender, sending limits and hours, draft A/B settings, qualification rules (known chains, competitor markers, thresholds), tiers |
 | `config/smtp.txt` | Mailbox credentials (gitignored). Template: `config/smtp.example.txt`. SMTP for sending, IMAP for `inbox` |
 | `data/outreach.db` | Everything else |
+
+### Deliverability checklist (outside the code)
+
+- SPF, DKIM **and** DMARC (at least `p=none`, aligned) on the sending domain, and TLS.
+  Keep SPF under 10 DNS lookups.
+- Keep spam complaints very low: good targeting (`qualify`) and an easy opt-out.
+  Google Postmaster Tools shows your spam rate once you have enough Gmail volume.
+- Reply to replies promptly: two-way conversations build mailbox reputation.
+- Above about 40 a day, send from a separate domain or subdomain so `allergenie.co.uk`
+  stays clean.
+- Verify addresses first (`outreach verify`). Sending pauses above a 2.5% bounce rate.
+- Spot-check by sending to Gmail and Outlook accounts you own: is it in the inbox, and do
+  the headers show SPF, DKIM and DMARC "pass"?
 
 ### Warm-up
 

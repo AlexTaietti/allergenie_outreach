@@ -1,17 +1,27 @@
 """Write tailored cold emails into a review queue. Nothing is sent from here.
 
-Structure (in this order):
+Full version (the playbook structure, in this order):
   1. Subject: Allergen info for {name}
   2. Hi {name} team,  — or the contact's first name if known
   3. "I run Allergenie, a digital allergen menu for {segment}." + one sentence about
      the allergens in that cuisine/business type. No compliment opener, no flattery.
-  4. How it works (fixed text)
-  5. Compliance and staff paragraph (fixed text)
-  6. At most 2 tailored lines, then "I'd be happy to set it up for you." + demo link
-  7. "Would you be open to a quick 15-minute call?"
+  4. How it works
+  5. Compliance and staff paragraph
+  6. At most 2 tailored lines, then "I'd be happy to set it up for you."
+  7. "Would it be useful if I sent over a short demo?"  (or, with first_email_link,
+     the demo link and "Would you be open to a quick 15-minute call?")
   8. Opt-out line and signature
-Some emails (config: no_link_share) carry no link at all and end with "Would it be
-useful if I sent over a short demo?" instead of the link and the call.
+
+Short version (~100–130 words before the signature): the same opening, how it works
+and the compliance point in two sentences, at most 1 tailored line, the same close.
+Shorter cold emails get more replies, and replies are what build sender reputation.
+
+Deliverability choices (see docs/USAGE.md):
+  * the first email carries no link by default; the demo link goes in the follow-up
+  * full/short is an A/B split, and the fixed paragraphs come in 2–3 hand-written
+    versions, so not every email shares the same 150 words. Version "a" of the full
+    email is the playbook's exact text. Each lead's choice is deterministic (stable
+    when a draft is regenerated) and recorded in drafts.variant, e.g. "short-b".
 
 Rules enforced by `lint()`: no price, no "free"/"free trial", at most one link, no
 images, no "keeps you compliant"/"required by law", only the 14 main allergen names
@@ -33,6 +43,11 @@ from outreach.qualify import FREE_FROM, FULLY_VEGAN, STREET_TRADER
 
 log = logging.getLogger("outreach.drafts")
 
+# ── Fixed blocks ──────────────────────────────────────────────────────────────
+# Version "a" of each is the playbook's exact text. The others say the same thing,
+# keep the same wording rules (the FSA "expects" written information; Allergenie
+# "gives you that written information"; never "compliant" or "required by law").
+
 HOW_IT_WORKS = (
     "Guests scan a QR code, choose what they need to avoid, and the menu adapts instantly. Unsafe dishes fade "
     "out, dishes that can be made safe by leaving something out are highlighted, and vegetarian and vegan "
@@ -45,6 +60,43 @@ COMPLIANCE = (
     "kept up to date in one place, and gives guests the easiest way to check what suits them. Your team can "
     "check the same menu during service too, so everyone works from the latest information, with fewer close "
     "calls and no out-of-date answers passed on to guests.")
+
+HOW_IT_WORKS_VERSIONS = {
+    "a": HOW_IT_WORKS,
+    "b": ("It works through a QR code: guests pick what they need to avoid and the menu adjusts straight away. "
+          "Dishes that aren't safe fade out, dishes that can be made safe by leaving something out are "
+          "highlighted, and vegetarian and vegan options are easy to spot."),
+    "c": ("Guests scan a QR code, tick what they need to avoid, and the menu changes in front of them: unsafe "
+          "dishes fade out, anything that can be made safe by leaving an ingredient out is highlighted, and "
+          "vegetarian and vegan choices stand out."),
+}
+
+COMPLIANCE_VERSIONS = {
+    "a": COMPLIANCE,
+    "b": ("It also covers the compliance side, not just the guest experience. Food businesses must give accurate "
+          "information on the 14 major allergens, and since March 2025 the Food Standards Agency expects that "
+          "information to be available in writing as well as through a conversation with staff. Allergenie gives "
+          "you that written information, kept current in one place, and gives guests the simplest way to check "
+          "what suits them. Staff can use the same menu during service, so everyone works from up-to-date "
+          "information, with fewer close calls."),
+    "c": ("There's a compliance side too. Food businesses must give accurate information on the 14 major "
+          "allergens, and since March 2025 the Food Standards Agency expects it to be available in writing, "
+          "alongside a conversation with staff. Allergenie gives you that written information in one place that's "
+          "easy to keep up to date, and your team can check the same menu during service, so nobody passes on an "
+          "out-of-date answer."),
+}
+
+# Short version: how it works + the compliance point, two sentences.
+SHORT_BODY_VERSIONS = {
+    "a": ("Guests scan a QR code, choose what they need to avoid, and the menu adapts, highlighting dishes that "
+          "can be made safe by leaving something out. It also gives you the written allergen information the Food "
+          "Standards Agency has expected since March 2025."),
+    "b": ("Guests scan a QR code, pick what they need to avoid and see which dishes are safe, or can be made safe "
+          "by leaving something out. It gives you the written allergen information the Food Standards Agency has "
+          "expected since March 2025, for guests and staff alike."),
+}
+# The short version keeps its one tailored line only while it stays within this many words.
+SHORT_MAX_WORDS = 135
 
 OPT_OUT = "If this isn't relevant for you, just let me know and I won't get in touch again."
 SET_UP = "I'd be happy to set it up for you."
@@ -69,6 +121,7 @@ LINE_VEGAN = ("Being plant-based answers a lot of questions already, but gluten,
 FOLLOWUP = (
     "Just following up on my note below about Allergenie, the digital allergen menu. If it helps, I can set "
     "up a sample with a few of your dishes so you can see exactly how it would look for your guests.")
+FOLLOWUP_DEMO = "You can also try a demo menu here: {url}"
 
 FORM_MAX_CHARS = 1400
 
@@ -86,14 +139,26 @@ def _signature(cfg: AppConfig) -> str:
     return f"Best,\n{s.name}\n{s.title}\n{s.email}"
 
 
-def _variant(lead_id: int, share: float) -> str:
-    """Deterministic link/no-link split, so regenerating a draft keeps its variant."""
-    h = int(hashlib.sha256(str(lead_id).encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
-    return "no_link" if h < share else "link"
+def _unit(lead_id: int, salt: str) -> float:
+    """A stable number in [0, 1) per lead and purpose, so regenerating a draft keeps its choices."""
+    return int(hashlib.sha256(f"{salt}:{lead_id}".encode()).hexdigest()[:8], 16) / 0x100000000
+
+
+def choose_variant(lead_id: int, cfg: AppConfig) -> tuple[str, str]:
+    """(length, version) for a lead: length is 'short' or 'full', version a letter."""
+    length = "short" if _unit(lead_id, "length") < cfg.drafts.short_share else "full"
+    versions = sorted(SHORT_BODY_VERSIONS if length == "short" else HOW_IT_WORKS_VERSIONS)
+    if not cfg.drafts.vary_text:
+        return length, "a"
+    return length, versions[int(_unit(lead_id, "version") * len(versions))]
+
+
+def variant_name(length: str, version: str, link: bool) -> str:
+    return f"{length}-{version}" + ("-link" if link else "")
 
 
 def tailored_lines(lead: dict, findings: dict, seg: segments.Segment, sites: int) -> list[str]:
-    """Up to 2 lines, most specific first."""
+    """Matching tailored lines, most specific first (callers keep at most 2, or 1 when short)."""
     everything = " ".join(lead.get(k, "") for k in ("category", "name", "description"))
     lines: list[str] = []
     if findings.get("allergen") == "data":
@@ -126,64 +191,81 @@ def greeting(lead: dict) -> tuple[str, bool]:
     return f"Hi {name} team,", odd
 
 
-def compose(lead: dict, cfg: AppConfig, *, findings: dict | None = None, sites: int = 1,
-            variant: str | None = None) -> Draft:
-    findings = findings or {}
-    seg = segments.BY_KEY.get(lead.get("segment") or "") or segments.detect(
+def _segment(lead: dict) -> segments.Segment:
+    return segments.BY_KEY.get(lead.get("segment") or "") or segments.detect(
         lead.get("category", ""), lead.get("name", ""), lead.get("description", ""))
+
+
+def compose(lead: dict, cfg: AppConfig, *, findings: dict | None = None, sites: int = 1,
+            length: str | None = None, version: str | None = None, link: bool | None = None) -> Draft:
+    """A first email. length/version/link default to the lead's stable choice and the config."""
+    findings = findings or {}
+    seg = _segment(lead)
     hello, odd = greeting(lead)
     subject_name, _ = text.greeting_name(lead.get("name", ""), lead.get("city", ""))
     subject = f"Allergen info for {subject_name or lead.get('name', '').strip()}"
-    variant = variant or _variant(lead.get("id", 0), cfg.sending.no_link_share)
+    auto_length, auto_version = choose_variant(lead.get("id", 0), cfg)
+    length = length or auto_length
+    version = version or (auto_version if length == auto_length else "a")
+    link = cfg.drafts.first_email_link if link is None else link
     lines = tailored_lines(lead, findings, seg, sites)
 
-    if variant == "link":
+    if link:
         ending = [f"{SET_UP} You can see a demo menu here: {cfg.product.demo_url}", CALL]
     else:
         ending = [f"{SET_UP} {DEMO_OFFER}"]
-    body = "\n\n".join([
-        hello,
-        f"I run {cfg.product.name}, a digital allergen menu for {seg.noun}. {seg.sentence}",
-        HOW_IT_WORKS,
-        COMPLIANCE,
-        *([" ".join(lines)] if lines else []),
-        *ending,
-        OPT_OUT,
-        _signature(cfg),
-    ])
+    opening = f"I run {cfg.product.name}, a digital allergen menu for {seg.noun}. {seg.sentence}"
+    if length == "short":
+        middle = [SHORT_BODY_VERSIONS[version], *lines[:1]]
+        draft_body = "\n\n".join([hello, opening, *middle, *ending, OPT_OUT])
+        if lines and len(draft_body.split()) > SHORT_MAX_WORDS:
+            middle = middle[:1]
+    else:
+        middle = [HOW_IT_WORKS_VERSIONS[version], COMPLIANCE_VERSIONS[version],
+                  *([" ".join(lines)] if lines else [])]
+    body = "\n\n".join([hello, opening, *middle, *ending, OPT_OUT, _signature(cfg)])
     flags = []
     if odd:
         flags.append("greeting name reads oddly — check it")
-    return Draft(subject=subject, body=body, variant=variant, flags=flags)
+    return Draft(subject=subject, body=body, variant=variant_name(length, version, link), flags=flags)
+
+
+def word_count(body: str) -> int:
+    """Words before the signature (and before any quoted email)."""
+    return len(body.split("\n\nBest,")[0].split("\n\nOn ")[0].split())
 
 
 def compose_form(lead: dict, cfg: AppConfig, *, findings: dict | None = None, sites: int = 1) -> Draft:
     """Contact-form version: no subject or opt-out, ≤ ~1,400 characters, demo link as plain text."""
     findings = findings or {}
-    seg = segments.BY_KEY.get(lead.get("segment") or "") or segments.detect(
-        lead.get("category", ""), lead.get("name", ""), lead.get("description", ""))
+    seg = _segment(lead)
     hello, odd = greeting(lead)
     plain_link = re.sub(r"^https?://", "", cfg.product.demo_url)
     lines = tailored_lines(lead, findings, seg, sites)
+    _, version = choose_variant(lead.get("id", 0), cfg)
+    version = version if version in COMPLIANCE_VERSIONS else "a"
     for keep in (len(lines), 1, 0):
         close = " ".join(lines[:keep] + [SET_UP, f"There's a demo menu at {plain_link}", CALL])
         body = "\n\n".join([
             hello, f"I run {cfg.product.name}, a digital allergen menu for {seg.noun}. {seg.sentence}",
-            HOW_IT_WORKS, COMPLIANCE, close, _signature(cfg)])
+            HOW_IT_WORKS_VERSIONS[version], COMPLIANCE_VERSIONS[version], close, _signature(cfg)])
         if len(body) <= FORM_MAX_CHARS:
             break
     flags = ["greeting name reads oddly — check it"] if odd else []
     if len(body) > FORM_MAX_CHARS:
         flags.append(f"{len(body)} characters — trim for the form")
-    return Draft(subject="", body=body, variant="form", flags=flags)
+    return Draft(subject="", body=body, variant=f"form-{version}", flags=flags)
 
 
 def compose_followup(lead: dict, original: dict, cfg: AppConfig) -> Draft:
-    """One follow-up, same thread, quoting the first email."""
+    """One follow-up, same thread, quoting the first email. Carries the demo link
+    when the first email didn't."""
     hello, _ = greeting(lead)
     sent = (original.get("sent_at") or "")[:10]
     quoted = "\n".join("> " + line if line else ">" for line in original["body"].splitlines())
-    body = "\n\n".join([hello, FOLLOWUP, CALL, OPT_OUT, _signature(cfg)])
+    first_had_link = cfg.product.demo_url in original.get("body", "")
+    demo = [] if first_had_link else [FOLLOWUP_DEMO.format(url=cfg.product.demo_url)]
+    body = "\n\n".join([hello, FOLLOWUP, *demo, CALL, OPT_OUT, _signature(cfg)])
     body += f"\n\nOn {sent}, {cfg.sender.name} <{cfg.sender.email}> wrote:\n{quoted}"
     subject = original["subject"] if original["subject"].lower().startswith("re:") else f"Re: {original['subject']}"
     return Draft(subject=subject, body=body, variant=original.get("variant", ""))
@@ -413,16 +495,20 @@ Website: {lead.get('website', '') or 'none'}
 Website findings: {found}
 Why it scored as a fit: {reasons}
 Review flags: {flags or 'none'}
+Current length: {word_count(draft.get('body', ''))} words before the signature
 
 RULES (keep all of them)
+- Keep it short: about 100–130 words before the signature. Shorter cold emails get more replies, and replies \
+protect the sender's reputation.
 - Structure: "Hi {{name}} team," (or first name if known); "I run Allergenie, a digital allergen menu for {{segment}}." \
-plus one sentence about the allergens in that cuisine; the how-it-works and compliance paragraphs unchanged; at most 2 \
-tailored lines; "I'd be happy to set it up for you." with the demo link (or, for the no-link version, "Would it be \
-useful if I sent over a short demo?"); "Would you be open to a quick 15-minute call?"; the opt-out line and signature unchanged.
+plus one sentence about the allergens in that cuisine; how it works and the written-allergen-information point; at \
+most 1–2 tailored lines; "I'd be happy to set it up for you. Would it be useful if I sent over a short demo?"; the \
+opt-out line and signature unchanged.
+- No link in a first email (the demo link goes in the follow-up). Never more than one link.
 - No compliment opener, no flattery. Get straight to the point.
 - Name allergens only by the 14 main allergens (celery, gluten, crustaceans, eggs, fish, lupin, milk, molluscs, \
 mustard, nuts, peanuts, sesame, soya, sulphites). Never suggest filtering by specific ingredients like walnuts or pine nuts.
-- No price, no "free", no "trial". At most one link (the demo). Plain text, no images.
+- No price, no "free", no "trial". Plain text, no images.
 - Say the FSA "expects" written allergen information and Allergenie "gives you that written information"; never \
 "keeps you compliant" or "required by law".
 - Only use tailored lines that are true for this business (stall/van line only for actual stalls, vans or pop-ups).
@@ -432,3 +518,27 @@ Subject: {draft.get('subject', '')}
 
 {draft.get('body', '')}
 """
+
+
+# ── Variant results ───────────────────────────────────────────────────────────
+
+def variant_stats(conn: sqlite3.Connection) -> dict[str, list[dict]]:
+    """Reply/opt-out/bounce counts for first emails, by length and by exact variant.
+
+    Old drafts (before variants) show as "link"/"no_link"/"imported"."""
+    rows = conn.execute(
+        "SELECT d.variant, COUNT(*) AS sent, SUM(s.outcome = 'replied') AS replied, "
+        "SUM(s.outcome = 'unsubscribed') AS opted_out, SUM(s.outcome = 'bounced') AS bounced "
+        "FROM drafts d LEFT JOIN email_sends s ON s.email = d.email "
+        "WHERE d.kind = 'initial' AND d.status = 'sent' GROUP BY d.variant ORDER BY d.variant").fetchall()
+    by_variant = [{"variant": r["variant"] or "unknown", "sent": r["sent"], "replied": r["replied"] or 0,
+                   "opted_out": r["opted_out"] or 0, "bounced": r["bounced"] or 0} for r in rows]
+    by_length: dict[str, dict] = {}
+    for r in by_variant:
+        length = r["variant"].split("-")[0] if r["variant"].startswith(("short", "full")) else "older"
+        agg = by_length.setdefault(length, {"variant": length, "sent": 0, "replied": 0, "opted_out": 0, "bounced": 0})
+        for k in ("sent", "replied", "opted_out", "bounced"):
+            agg[k] += r[k]
+    for r in [*by_variant, *by_length.values()]:
+        r["reply_rate"] = r["replied"] / r["sent"] if r["sent"] else 0.0
+    return {"by_length": sorted(by_length.values(), key=lambda r: r["variant"]), "by_variant": by_variant}

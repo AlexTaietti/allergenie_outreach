@@ -200,7 +200,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         reasons = qualify.disqualification_summary(conn, 12)
         scored = conn.execute("SELECT COUNT(*) FROM restaurants WHERE final_score IS NOT NULL").fetchone()[0]
         return render_template("dashboard.html", stats=stats, states=states, tiers=tiers, sending=sending,
-                               jobs=jobs, reasons=reasons, scored=scored)
+                               jobs=jobs, reasons=reasons, scored=scored, variants=drafts.variant_stats(conn))
 
     # ── Leads ─────────────────────────────────────────────────────────────────
 

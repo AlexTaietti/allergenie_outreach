@@ -46,6 +46,27 @@
   </section>
 
   <section class="card">
+    <h2>Which version gets replies</h2>
+    {% if variants.by_variant %}
+      <table class="compact">
+        <thead><tr><th>Version</th><th class="num">Sent</th><th class="num">Replied</th><th class="num">Reply rate</th><th class="num">Opted out</th><th class="num">Bounced</th></tr></thead>
+        <tbody>
+        {% for r in variants.by_length %}
+          <tr><td><b>{{ {'short': 'Short (~120 words)', 'full': 'Full (~240 words)', 'older': 'Before variants'}.get(r.variant, r.variant) }}</b></td>
+              <td class="num">{{ r.sent }}</td><td class="num">{{ r.replied }}</td><td class="num"><b>{{ '%.1f'|format(r.reply_rate * 100) }}%</b></td>
+              <td class="num">{{ r.opted_out }}</td><td class="num">{{ r.bounced }}</td></tr>
+        {% endfor %}
+        {% for r in variants.by_variant if variants.by_variant|length > 1 %}
+          <tr class="muted"><td>&nbsp;&nbsp;{{ r.variant }}</td><td class="num">{{ r.sent }}</td><td class="num">{{ r.replied }}</td>
+              <td class="num">{{ '%.1f'|format(r.reply_rate * 100) }}%</td><td class="num">{{ r.opted_out }}</td><td class="num">{{ r.bounced }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <p class="muted small">First emails sent from the review queue. With small numbers the difference is mostly noise: wait for 100+ sends per version before deciding. Set the split with <code>short_share</code> in <code>config/outreach.toml</code>; run <b>Check inbox</b> so replies are counted.</p>
+    {% else %}
+      <p class="muted">No first emails sent from the review queue yet. Half of new drafts use a short version (~120 words) and half the full one; reply rates for each show up here.</p>
+    {% endif %}
+
     <h2>Why leads are disqualified</h2>
     <table class="compact">
       {% for reason, n in reasons %}

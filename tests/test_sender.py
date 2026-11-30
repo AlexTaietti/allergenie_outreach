@@ -54,7 +54,8 @@ def test_sends_only_approved_with_gaps_and_daily_limit(conn, cfg, mailbox):
     assert sleeps == [720.0, 720.0]                    # 12-minute gaps between sends, none before the first
     msg = fake.sent[0]
     assert msg.get_content_type() == "text/plain" and msg["Subject"].startswith("Allergen info for")
-    assert msg["List-Unsubscribe"] == "<mailto:me@allergenie.test?subject=unsubscribe>"
+    assert msg["List-Unsubscribe"] is None              # one-to-one email: opt-out line, no bulk header
+    assert "http" not in msg.get_content()             # no link in a first email
     row = conn.execute("SELECT * FROM drafts WHERE email = 'owner0@venue0.co.uk'").fetchone()
     assert row["status"] == "sent" and row["message_id"] == msg["Message-ID"] and row["sent_at"]
     assert sender.sent_today(conn, cfg) == 3
@@ -132,3 +133,12 @@ def test_mailbox_config(settings):
     with pytest.raises(ConfigError, match="created a template"):
         load_config(settings)
     assert "IMAP_HOST=" in settings.smtp_config.read_text()
+
+
+def test_list_unsubscribe_header_is_opt_in(settings, smtp_config, cfg):
+    from dataclasses import replace
+    config = load_config(settings)
+    on = replace(cfg, sending=replace(cfg.sending, list_unsubscribe_header=True))
+    msg = sender.build_message(config, on, "x@venue.co.uk", "Hi", "Body")
+    assert msg["List-Unsubscribe"] == "<mailto:me@allergenie.test?subject=unsubscribe>"
+    assert sender.build_message(config, cfg, "x@venue.co.uk", "Hi", "Body")["List-Unsubscribe"] is None

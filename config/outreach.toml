@@ -29,8 +29,19 @@ max_bounce_rate = 0.025
 min_sends_for_bounce_check = 40
 # One follow-up only, in the same thread, this many days after the first email.
 followup_after_days = [4, 7]
-# Share of first emails that carry no link and offer a demo instead.
-no_link_share = 0.5
+# A List-Unsubscribe header marks mail as bulk/marketing; Gmail and Yahoo only require
+# it from ~5,000 emails a day. One-to-one outreach relies on the opt-out line instead.
+list_unsubscribe_header = false
+
+[drafts]
+# A/B test: share of first emails written in the short version (~100–130 words).
+# Compare reply rates on the dashboard before settling on one.
+short_share = 0.5
+# Rotate 2–3 hand-written versions of the fixed paragraphs, so every email doesn't
+# share the same 150 words. Version "a" of the full email is the playbook's exact text.
+vary_text = true
+# First emails offer a demo instead of linking to it; the follow-up carries the link.
+first_email_link = false
 
 [qualify]
 # A business email domain on more than this many rows = chain/franchise.

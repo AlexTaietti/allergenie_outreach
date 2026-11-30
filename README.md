@@ -62,7 +62,9 @@ outreach web              # http://127.0.0.1:5000
    and PECR business type. Anything marked ✗ breaks a rule and blocks approval.
 2. **Send approved emails**: start the send job and leave it running. It sends one
    email at a time, 12–35 minutes apart, in working hours, up to the daily
-   limit, and pauses itself if bounces go above 2.5%.
+   limit, and pauses itself if bounces go above 2.5%. First emails are plain text
+   with no link (the demo link goes in the follow-up). Half are a short version
+   (~120 words); the dashboard shows which version gets more replies.
 3. **Check inbox**: replies, hard bounces and opt-outs are recorded. Opt-outs and
    bounces are suppressed immediately.
 4. **Write drafts**: the next batch of best-fit leads, and the single follow-up for
