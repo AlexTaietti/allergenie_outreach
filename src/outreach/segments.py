@@ -100,6 +100,13 @@ CUISINES = [
             _p(r"pub|gastropub|gastro pub|tavern|inn|alehouse|ale house"), hidden_allergens=False),
 ]
 
+# Hotels: matched on category or name only (a restaurant's description often mentions
+# a nearby hotel), after cuisines and before the other fallbacks.
+HOTEL = Segment("hotel", "hotels with restaurants",
+                "Breakfast, restaurant, bar and event menus each carry their own allergens, and keeping every one "
+                "accurate across a busy team is hard.",
+                _p(r"hotels?|resorts?"), hidden_allergens=False)
+
 # Fallbacks when no cuisine matched, by business type.
 FALLBACKS = [
     Segment("street_food", "street food traders",
@@ -118,7 +125,7 @@ DEFAULT = Segment("restaurant", "independent restaurants",
                   "Sauces, dressings and garnishes are where most of the 14 allergens hide, and guests can't see "
                   "them on the plate.", _p(r"$^"), hidden_allergens=False)
 
-BY_KEY = {s.key: s for s in CUISINES + FALLBACKS + [DEFAULT]}
+BY_KEY = {s.key: s for s in CUISINES + [HOTEL] + FALLBACKS + [DEFAULT]}
 
 
 def detect(category: str = "", name: str = "", description: str = "") -> Segment:
@@ -127,6 +134,8 @@ def detect(category: str = "", name: str = "", description: str = "") -> Segment
         for seg in CUISINES:
             if field and seg.pattern.search(field):
                 return seg
+    if any(f and HOTEL.pattern.search(f) for f in (category, name)):
+        return HOTEL
     for field in (category, name, description):
         for seg in FALLBACKS:
             if field and seg.pattern.search(field):

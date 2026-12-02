@@ -44,18 +44,28 @@ vary_text = true
 first_email_link = false
 
 [qualify]
-# A business email domain on more than this many rows = chain/franchise.
-chain_domain_rows = 5
-# The same normalised name on more than this many rows = chain/franchise.
-chain_name_rows = 4
+# Small chains are good leads: one fixed price with no per-site fee, and one email
+# reaches the whole business. Only large chains are excluded:
+#   * more sites than this on Foodyas (same name + website or business email domain;
+#     a venue listed twice counts once)
+large_chain_listings = 10
+#   * or a name in known_chains (large national brands)
+# A business email domain on more than this many listings with *unrelated* names is an
+# agency or ordering-platform address: it's cleared, the businesses still qualify.
+shared_domain_rows = 5
 known_chains = [
+  # From the playbook (some are small or premium groups: remove any you'd now contact)
   "nando's", "nandos", "wagamama", "gordon ramsay", "coya", "gaucho", "comptoir libanais",
-  "filli cafe", "brasserie blanc", "pizza express", "pizzaexpress", "domino's", "dominos",
-  "mcdonald's", "burger king", "kfc", "subway", "greggs", "pret a manger", "costa", "starbucks",
-  "caffe nero", "five guys", "wahaca", "itsu", "leon", "zizzi", "ask italian", "prezzo",
-  "frankie & benny's", "harvester", "toby carvery", "wetherspoon", "honest burgers",
-  "bills", "dishoom", "franco manca", "byron", "giraffe", "carluccio's", "papa john's",
+  "filli cafe", "brasserie blanc",
+  # Large national brands
+  "pizza express", "pizzaexpress", "domino's", "dominos", "mcdonald's", "burger king", "kfc",
+  "subway", "greggs", "pret a manger", "costa", "starbucks", "caffe nero", "five guys", "itsu",
+  "leon", "zizzi", "ask italian", "prezzo", "frankie & benny's", "harvester", "toby carvery",
+  "wetherspoon", "honest burgers", "bills", "franco manca", "carluccio's", "papa john's",
   "pizza hut", "tortilla", "chipotle", "wasabi", "yo! sushi", "yo sushi", "tgi fridays",
+  "cafe rouge", "slug and lettuce", "patisserie valerie", "miller and carter", "fireaway",
+  "pepe's piri piri", "creams cafe", "o'neill's",
+  # Platforms, not restaurants
   "deliveroo", "just eat", "uber eats",
 ]
 # Interactive allergen filters already on a site (a competitor's customer).

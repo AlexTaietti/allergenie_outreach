@@ -112,6 +112,8 @@ LINE_N_SITES = ("All {n} of your locations can share one menu from a single acco
 LINE_STALL = ("A QR code on the stall or van lets customers check while they queue, and you can update the menu "
               "from your phone for each market or event, or freeze the account in the off-season.")
 LINE_EVENTS = "Each event or catering menu can also be shared as a link with organisers and their guests before the day."
+LINE_HOTEL = ("Your breakfast, restaurant, bar and event menus can each live in one account, grouped behind a "
+              "single QR code.")
 LINE_BAKERY = "Your counter range and celebration cakes can sit in one account and be updated whenever the range changes."
 LINE_FREE_FROM = ("You already cater for guests with dietary needs, and Allergenie lets them check everything "
                   "else, from nuts to sesame, before they order.")
@@ -172,6 +174,8 @@ def tailored_lines(lead: dict, findings: dict, seg: segments.Segment, sites: int
         lines.append(LINE_STALL)
     if re.search(r"catering|caterer|private hire|\bevents?\b", everything, re.I) or findings.get("events"):
         lines.append(LINE_EVENTS)
+    if seg.key == "hotel":
+        lines.insert(0, LINE_HOTEL)
     if seg.key == "bakery":
         lines.append(LINE_BAKERY)
     if FULLY_VEGAN.search(everything):
@@ -326,7 +330,7 @@ def _context(conn: sqlite3.Connection, lead: dict) -> tuple[dict, int]:
                            (db.website_key(site),)).fetchone()
         findings = json.loads(row["findings"]) if row and row["findings"] else {}
     sites = 1
-    m = re.search(r"several sites \((\d+) listings\)", lead.get("fit_reasons", ""))
+    m = re.search(r"several sites[^(]*\((\d+) sites\)", lead.get("fit_reasons", ""))
     if m:
         sites = int(m.group(1))
     return findings, sites

@@ -4,7 +4,8 @@ Steps, over all scraped restaurants at once (chain detection needs the whole set
   1. normalise names; infer business type from "Ltd"/"Limited"
   2. clear junk emails (placeholders, platform/agency addresses shared by unrelated
      businesses, recruitment/press/privacy, tracking junk) — never a manual one
-  3. disqualify: chains/franchises, hotels/clubs/lounges/cinemas/theatres/festivals,
+  3. disqualify: large chains (small chains qualify: one fixed price, no per-site fee),
+     accommodation without a restaurant (hotels with one qualify), clubs/lounges/cinemas/theatres/festivals,
      music venues without food, delivery/meal-kit/manufacturer/wholesale/roaster/
      online shops, content creators, buffets, competitor customers, pubs with a
      third-party kitchen, closed businesses, and anything already contacted (matched
@@ -44,13 +45,18 @@ PUB_OR_BAR = _R(r"\bpub\b|\bbar\b|\binn\b|tavern|cocktail|wine bar|brewery|tapro
 FOOD_MENTION = _R(r"\bfood\b|menu|kitchen|dining|lunch|dinner|meals?\b|roast|\beat\b|eats|dishes|brunch|"
                   r"breakfast|pizza|burger|tapas|small plates|bar snacks|pub grub")
 
+HOTEL = _R(r"\bhotels?\b|\bresorts?\b")
+RESTAURANT_MENTION = _R(r"restaurant|dining|brasserie|bistro|\bgrill\b|\bbar\b|menu|\bfood\b|kitchen|breakfast|"
+                        r"brunch|lunch|dinner|afternoon tea|carvery|rosette|\bchef\b|\bmeals?\b|cuisine")
+
 DELIVERY_PLATFORM = _R(r"meal kits?|recipe box|meal prep|meal plans?|ready meals delivered|grocery delivery|"
                        r"gousto|hello ?fresh|mindful chef|simply ?cook|deliveroo|just ?eat|uber ?eats|foodhub|"
                        r"food delivery (platform|app)")
 
 DISQUALIFY_TEXT = [
-    ("hotel or accommodation", _R(r"\bhotels?\b|\bresort\b|bed (&|and) breakfast|\bb&b\b|guest ?house|hostel|"
-                                  r"\bmotel\b|holiday (park|let|cottage)|serviced apartments?"), "cn"),
+    # Hotels are NOT here: a hotel with a restaurant is a good lead (and an existing customer type).
+    ("accommodation without a restaurant", _R(r"bed (&|and) breakfast|\bb&b\b|guest ?house|hostel|\bmotel\b|"
+                                              r"holiday (park|let|cottage)|serviced apartments?|self[- ]catering"), "cn"),
     ("members' club", _R(r"members'? club|private members|social club|golf club|country club|"
                          r"(cricket|rugby|football|tennis|sports|bowls|snooker|working ?men'?s) club"), "cn"),
     ("airport lounge", _R(r"airport lounge|\blounge\b.*\bairport|\bairport\b.*\blounge"), "cnd"),
@@ -143,6 +149,12 @@ SOCIAL_SCORES = {"recent": 2, "quiet": 0, "stale": -2, "deleted": -3, "age_gated
 
 # ── Scoring one lead ──────────────────────────────────────────────────────────
 
+def is_hotel(row: dict) -> bool:
+    """A hotel/resort by category, or by name when the category isn't a food business."""
+    c, n = row.get("category", ""), row.get("name", "")
+    return bool(HOTEL.search(c) or (HOTEL.search(n) and not FOOD.search(c)))
+
+
 def score_lead(row: dict, *, findings: dict, name_count: int, cfg: AppConfig) -> dict:
     """Text, web and social scores with reasons. Pure function (unit-tested)."""
     c, n, d = row.get("category", ""), row.get("name", ""), row.get("description", "")
@@ -151,7 +163,13 @@ def score_lead(row: dict, *, findings: dict, name_count: int, cfg: AppConfig) ->
     fit = 0
 
     is_pub = bool(PUB_OR_BAR.search(c)) and not FOOD.search(c)
-    if is_pub:
+    if is_hotel(row) and not is_pub:
+        if RESTAURANT_MENTION.search(f"{c} {d}"):
+            fit += 3
+            reasons.append("+3 hotel with a restaurant")
+        else:
+            reasons.append("+0 hotel — no restaurant mentioned")
+    elif is_pub:
         if FOOD_MENTION.search(d):
             fit += 3
             reasons.append("+3 pub/bar serving food")
@@ -175,7 +193,7 @@ def score_lead(row: dict, *, findings: dict, name_count: int, cfg: AppConfig) ->
         reasons.append("+2 street food / markets / pop-ups")
     if 2 <= name_count or MULTI_SITE_TEXT.search(d):
         fit += 2
-        reasons.append(f"+2 several sites{f' ({name_count} listings)' if name_count >= 2 else ''}")
+        reasons.append(f"+2 several sites, one fixed price{f' ({name_count} sites)' if name_count >= 2 else ''}")
     if EVENTS.search(everything):
         fit += 1
         reasons.append("+1 events / catering / private hire")
@@ -255,7 +273,7 @@ def disqualify_reason(row: dict, *, findings: dict, social: str, cfg: AppConfig)
     if matcher:
         m = matcher[0].search(row["normalised_name"])
         if m:
-            return f"chain: {matcher[1][m.group(1)]}"
+            return f"large chain: {matcher[1][m.group(1)]}"
     for reason, pattern, where in DISQUALIFY_TEXT:
         if any(pattern.search(fields[w]) for w in where):
             return reason
@@ -280,6 +298,26 @@ def disqualify_reason(row: dict, *, findings: dict, social: str, cfg: AppConfig)
 
 # ── Run over the whole table ─────────────────────────────────────────────────
 
+def website_group_counts(rows: list[dict]) -> dict[int, int]:
+    """Branches sharing one website whose host matches their names (pepes.co.uk for
+    "Pepe's Piri Piri Leeds", "Pepe's Brixton"…), by row id. Hosts that don't match the
+    names (booking platforms, site builders) are ignored."""
+    by_host: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        site = text.clean_website(r["website"])
+        if site:
+            by_host[text.site_host(site)].append(r)
+    out: dict[int, int] = {}
+    for host, group in by_host.items():
+        if len(group) < 2:
+            continue
+        matching = sum(text.domain_matches_business(f"x@{host}", g["name"]) for g in group)
+        if matching >= len(group) / 2:
+            for g in group:
+                out[g["id"]] = count_sites(group)
+    return out
+
+
 def same_business_counts(rows: list[dict]) -> dict[int, int]:
     """How many listings each row's business has (by row id).
 
@@ -287,7 +325,7 @@ def same_business_counts(rows: list[dict]) -> dict[int, int]:
     unrelated pubs — so rows only count as one business when they share a
     normalised name AND a website host or a business email domain.
     """
-    groups: Counter = Counter()
+    groups: dict[tuple, list[dict]] = defaultdict(list)
     keys: dict[int, list[tuple]] = {}
     for r in rows:
         name = r["normalised_name"]
@@ -301,8 +339,44 @@ def same_business_counts(rows: list[dict]) -> dict[int, int]:
         if r["email"] and not text.is_free_email(r["email"]):
             k.append((name, "mail", text.email_domain(r["email"])))
         keys[r["id"]] = k
-        groups.update(k)
-    return {rid: max((groups[k] for k in ks), default=1) for rid, ks in keys.items()}
+        for key in k:
+            groups[key].append(r)
+    sites = {key: count_sites(group) for key, group in groups.items()}
+    return {rid: max((sites[k] for k in ks), default=1) for rid, ks in keys.items()}
+
+
+_ADDRESS_NOISE = {"road", "rd", "street", "st", "lane", "ln", "avenue", "ave", "unit", "ltd", "limited", "the",
+                  "and", "of", "uk", "united", "kingdom", "england", "london", "floor", "ground", "shop", "suite"}
+
+
+def _address_words(address: str, city: str) -> set[str]:
+    city_words = set(re.findall(r"[a-z0-9]+", city.lower()))
+    return {w for w in re.findall(r"[a-z0-9]+", address.lower())
+            if w not in _ADDRESS_NOISE and w not in city_words and (len(w) > 1 or w.isdigit())}
+
+
+def count_sites(group: list[dict]) -> int:
+    """Distinct locations in a group of listings. Foodyas often lists one venue twice
+    (two Facebook pages), with the address written differently or missing, so listings
+    in the same town only count as separate sites when their addresses clearly differ."""
+    by_city: dict[str, list[set[str]]] = defaultdict(list)
+    for r in group:
+        city = (r.get("city") or "").strip().lower()
+        by_city[city].append(_address_words(r.get("address") or "", city))
+    total = 0
+    for addresses in by_city.values():
+        sites: list[set[str]] = []
+        for words in addresses:
+            if not words:
+                continue
+            same = next((site for site in sites
+                         if len(words & site) / min(len(words), len(site)) >= 0.5), None)
+            if same is not None:
+                same |= words
+            else:
+                sites.append(set(words))
+        total += max(1, len(sites))
+    return total
 
 
 def _findings_by_key(conn: sqlite3.Connection) -> dict[str, dict]:
@@ -310,7 +384,7 @@ def _findings_by_key(conn: sqlite3.Connection) -> dict[str, dict]:
             for r in conn.execute("SELECT url_key, findings FROM website_attempts WHERE findings != '{}'")}
 
 
-_COLUMNS = ("id, name, city, category, description, website, email, email_source, business_type, "
+_COLUMNS = ("id, name, city, address, category, description, website, email, email_source, business_type, "
             "manual_status, contacted, social_status, last_post, sensitive_note, normalised_name")
 
 
@@ -386,14 +460,14 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
     for r in rows:
         if r["email"] and not text.is_free_email(r["email"]):
             by_domain[text.email_domain(r["email"])].append(r)
-    chain_domains = set()
+    domain_sites: dict[str, int] = {}   # a business domain shared by branches of one business
     for domain, group in by_domain.items():
-        if len(group) <= cfg.qualify.chain_domain_rows:
+        if len(group) < 2:
             continue
         matching = sum(text.domain_matches_business(g["email"], g["name"], g["website"]) for g in group)
         if matching >= len(group) / 2:
-            chain_domains.add(domain)
-        else:
+            domain_sites[domain] = count_sites(group)
+        elif len(group) > cfg.qualify.shared_domain_rows:
             for g in group:
                 if g["email_source"] != "manual":
                     g["flags"].append(f"removed {g['email']} (shared by {len(group)} unrelated businesses)")
@@ -401,6 +475,7 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
                     cleared += 1
 
     name_counts = same_business_counts(rows)
+    host_sites = website_group_counts(rows)
     names_per_email: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         if r["email"]:
@@ -422,21 +497,24 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             continue
         findings = findings_by_key.get(db.website_key(text.clean_website(r["website"]))) if r["website"] else None
         findings = findings or {}
-        n_count = name_counts.get(r["id"], 1)
+        domain = text.email_domain(r["email"]) if r["email"] and not text.is_free_email(r["email"]) else ""
+        n_count = max(name_counts.get(r["id"], 1), domain_sites.get(domain, 1), host_sites.get(r["id"], 1))
         scored = score_lead(r, findings=findings, name_count=n_count, cfg=cfg)
         reason = disqualify_reason(r, findings=findings, social=scored["social"], cfg=cfg)
         contacted_self = r["id"] in contacted_ids or r["email"] in sent_emails or r["contacted"].strip()
         if not reason:
-            if r["email"] and text.email_domain(r["email"]) in chain_domains:
-                reason = f"chain: email domain on more than {cfg.qualify.chain_domain_rows} listings"
-            elif n_count > cfg.qualify.chain_name_rows:
-                reason = f"chain: same name and website/email domain on {n_count} listings"
+            if n_count > cfg.qualify.large_chain_listings:
+                reason = f"large chain: {n_count} sites"
             elif not contacted_self and (
                     (r["email"] and text.email_domain(r["email"]) in sent_domains)
                     or r["normalised_name"] in contacted_names):
                 reason = "already contacted (same business: matching domain or name)"
 
         flags = r["flags"]
+        if 2 <= n_count <= cfg.qualify.large_chain_listings:
+            flags.append(f"small chain: {n_count} sites on Foodyas — check how many it really has and who decides")
+        if is_hotel(r) and not RESTAURANT_MENTION.search(f"{r['category']} {r['description']}"):
+            flags.append("hotel: check it has a restaurant")
         if r["email"] and len(names_per_email[r["email"]]) > 1:
             flags.append(f"same address on {len(names_per_email[r['email']])} differently named businesses — check it's theirs")
         if r["email"] and text.personal_looking(r["email"], r["name"]):
@@ -478,5 +556,5 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
 
 def disqualification_summary(conn: sqlite3.Connection, limit: int = 20) -> list[tuple[str, int]]:
     return [(r[0], r[1]) for r in conn.execute(
-        "SELECT CASE WHEN disqualified LIKE 'chain:%' THEN 'chain' ELSE disqualified END AS reason, COUNT(*) "
+        "SELECT CASE WHEN disqualified LIKE 'large chain%' THEN 'large chain' ELSE disqualified END AS reason, COUNT(*) "
         "FROM restaurants WHERE disqualified != '' GROUP BY reason ORDER BY 2 DESC LIMIT ?", (limit,))]

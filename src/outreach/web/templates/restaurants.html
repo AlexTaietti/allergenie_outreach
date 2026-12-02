@@ -28,7 +28,7 @@
       <option value="{{ v }}" {{ 'selected' if filters.verification == v }}>{{ l }}</option>{% endfor %}
   </select>
   <select name="flag" title="Review flag">
-    {% for v, l in [('', 'Any flags'), ('personal-looking', 'Personal-looking address'), ("doesn't match", 'Domain mismatch'), ('deleted or hidden', 'Facebook deleted'), ('sensitive', 'Sensitive'), ('PECR', 'PECR check'), ('removed', 'Junk email removed')] %}
+    {% for v, l in [('', 'Any flags'), ('personal-looking', 'Personal-looking address'), ("doesn't match", 'Domain mismatch'), ('deleted or hidden', 'Facebook deleted'), ('sensitive', 'Sensitive'), ('PECR', 'PECR check'), ('small chain', 'Small chain'), ('hotel:', 'Hotel, no restaurant mentioned'), ('removed', 'Junk email removed')] %}
       <option value="{{ v }}" {{ 'selected' if filters.flag == v }}>{{ l }}</option>{% endfor %}
   </select>
   <select name="stage" title="Stage">

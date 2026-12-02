@@ -201,3 +201,11 @@ def test_variant_stats(conn, cfg):
     assert (by_length["short"]["sent"], by_length["short"]["replied"], by_length["short"]["reply_rate"]) == (2, 1, 0.5)
     assert (by_length["full"]["sent"], by_length["full"]["opted_out"]) == (2, 1)
     assert by_length["older"]["sent"] == 1
+
+
+def test_hotel_email(cfg):
+    d = drafts.compose(lead(name="Marygreen Manor Hotel", category="Hotel", description="restaurant and weddings"),
+                       cfg, length="full", version="a")
+    assert "a digital allergen menu for hotels with restaurants." in d.body
+    assert drafts.LINE_HOTEL in d.body
+    assert segments.detect("Restaurant", "Nonna's", "Opposite the Hilton hotel").key == "restaurant"

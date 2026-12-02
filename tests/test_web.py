@@ -15,7 +15,7 @@ def client(settings, conn, cfg, monkeypatch):
     add_restaurant(conn, 1, name="Little Thai", category="Thai Restaurant", email="hello@littlethai.co.uk",
                    website="https://littlethai.co.uk", description="Family-run, gluten free options")
     add_restaurant(conn, 2, name="Linktree A", category="Cafe", email="privacy@linktr.ee")
-    add_restaurant(conn, 3, name="Grand Hotel", category="Hotel", email="stay@grandhotel.co.uk")
+    add_restaurant(conn, 3, name="Rose Cottage", category="Bed and breakfast", email="stay@grandhotel.co.uk")
     add_restaurant(conn, 4, scraped=False, name="Stub Place")
     qualify_all(conn, cfg)
     app = create_app(settings)
@@ -30,7 +30,7 @@ def csrf(client):
 
 @pytest.mark.parametrize("url", [
     "/", "/restaurants", "/restaurants?stage=all&sort=id", "/restaurants?state=email_found&tier=A",
-    "/restaurants?state=disqualified&reason=hotel", "/restaurants?flag=PECR", "/restaurants/1", "/restaurants/3",
+    "/restaurants?state=disqualified&reason=accommodation", "/restaurants?flag=PECR", "/restaurants/1", "/restaurants/3",
     "/review", "/review?status=approved&kind=form", "/emails", "/emails?status=unsubscribed", "/jobs",
     "/cities.json?q=Lo", "/restaurants/export.csv?tier=A",
 ])

@@ -12,7 +12,9 @@ def lead(conn, pk):
 
 def test_disqualification_rules(conn, cfg):
     ids = {
-        "hotel": add_restaurant(conn, 1, name="Grand Hotel", category="Hotel"),
+        "hotel": add_restaurant(conn, 1, name="Grand Hotel", category="Hotel",
+                                description="Two AA rosette restaurant, afternoon tea and weddings"),
+        "bnb": add_restaurant(conn, 11, name="Rose Cottage", category="Bed and breakfast"),
         "buffet": add_restaurant(conn, 2, name="Golden Wok", category="Chinese Restaurant",
                                  description="All you can eat buffet every day"),
         "takeaway": add_restaurant(conn, 3, name="Taste Of Bengal", category="Food Delivery Service"),
@@ -27,46 +29,74 @@ def test_disqualification_rules(conn, cfg):
     }
     qualify_all(conn, cfg)
     reasons = {k: lead(conn, pk)["disqualified"] for k, pk in ids.items()}
-    assert reasons["hotel"] == "hotel or accommodation"
+    assert reasons["hotel"] == ""             # hotels with a restaurant are good leads
+    assert reasons["bnb"] == "accommodation without a restaurant"
     assert reasons["buffet"] == "buffet"
     assert reasons["takeaway"] == ""        # "Food Delivery Service" alone is just a takeaway
     assert reasons["mealkit"] == "delivery platform or meal kit"
     assert reasons["creator"] == "content creator"
     assert reasons["roaster"] == "coffee roaster"
-    assert reasons["chain"] == "chain: nando's"
+    assert reasons["chain"] == "large chain: nando's"
     assert reasons["club"] == "members' club"
     assert reasons["nightclub"] == "venue without food"
     assert reasons["ok"] == ""
 
 
-def test_chains_need_a_shared_site_or_domain(conn, cfg):
-    # Five unrelated "Red Lion" pubs: not a chain.
+def test_small_chains_qualify_large_chains_do_not(conn, cfg):
+    # Five unrelated "Red Lion" pubs: not one business at all.
     for n in range(5):
         add_restaurant(conn, n, name="The Red Lion", category="Pub", city=f"Town{n}", website=f"https://redlion{n}.co.uk")
-    # Five "Pepe's Piri Piri" sharing one website: a chain.
-    for n in range(10, 15):
-        add_restaurant(conn, n, name="Pepe's Piri Piri", category="Chicken Joint", website="https://pepes.co.uk")
-    # Two branches of one business: "several sites", not a chain.
-    a = add_restaurant(conn, 20, name="Ugly Dumpling", category="Food stall", website="https://uglydumpling.co.uk")
-    add_restaurant(conn, 21, name="Ugly Dumpling", category="Food stall", website="http://uglydumpling.co.uk/")
+    # A small chain sharing one website (like Plan Burrito): qualifies, scores for several sites, flagged.
+    small = [add_restaurant(conn, n, name="Plan Burrito", category="Mexican restaurant", city=f"City{n}",
+                            website="https://www.planburrito.co.uk/") for n in range(10, 15)]
+    # Branch names differ but share the website host: still one business.
+    branch = add_restaurant(conn, 16, name="Plan Burrito Guildford", category="Mexican restaurant",
+                            website="https://planburrito.co.uk/guildford")
+    # A large chain: more sites than large_chain_listings (10).
+    for n in range(20, 32):
+        add_restaurant(conn, n, name="Pepe's Piri Piri", category="Chicken Joint", city=f"Town{n}",
+                       website="https://pepes.co.uk")
     qualify_all(conn, cfg)
     assert conn.execute("SELECT COUNT(*) FROM restaurants WHERE name = 'The Red Lion' AND disqualified = ''").fetchone()[0] == 5
-    assert conn.execute("SELECT COUNT(*) FROM restaurants WHERE name = 'Pepe''s Piri Piri' AND disqualified LIKE 'chain:%'").fetchone()[0] == 5
-    r = lead(conn, a)
-    assert r["disqualified"] == "" and "+2 several sites (2 listings)" in r["fit_reasons"]
+    r = lead(conn, small[0])
+    assert r["disqualified"] == ""
+    assert "+2 several sites, one fixed price (6 sites)" in r["fit_reasons"]
+    assert any(f.startswith("small chain: 6 sites") for f in r["flags"])
+    assert lead(conn, branch)["disqualified"] == ""
+    assert conn.execute("SELECT COUNT(*) FROM restaurants WHERE name = 'Pepe''s Piri Piri' "
+                        "AND disqualified = 'large chain: 12 sites'").fetchone()[0] == 12
 
 
 def test_shared_email_domain_chain_vs_agency(conn, cfg):
-    for n in range(6):
-        add_restaurant(conn, n, name=f"Bella Pasta {n}", category="Italian restaurant", email=f"site{n}@bellapasta.co.uk")
+    for n in range(4):
+        add_restaurant(conn, n, name=f"Bella Pasta {n}", category="Italian restaurant", city=f"Town{n}",
+                       email=f"site{n}@bellapasta.co.uk")
+    for n in range(40, 52):
+        add_restaurant(conn, n, name=f"Big Grill {n}", category="Steakhouse", city=f"Town{n}",
+                       email=f"site{n}@biggrill.co.uk")
     for n in range(10, 16):
         add_restaurant(conn, n, name=f"Unrelated Cafe {n}", category="Cafe", email=f"orders{n}@weborders-agency.com")
     qualify_all(conn, cfg)
-    chain = conn.execute("SELECT disqualified FROM restaurants WHERE name = 'Bella Pasta 0'").fetchone()[0]
-    assert chain.startswith("chain: email domain")
+    small = lead(conn, conn.execute("SELECT id FROM restaurants WHERE name = 'Bella Pasta 0'").fetchone()[0])
+    assert small["disqualified"] == "" and "+2 several sites, one fixed price (4 sites)" in small["fit_reasons"]
+    big = conn.execute("SELECT disqualified FROM restaurants WHERE name = 'Big Grill 40'").fetchone()[0]
+    assert big == "large chain: 12 sites"
     agency = lead(conn, conn.execute("SELECT id FROM restaurants WHERE name = 'Unrelated Cafe 10'").fetchone()[0])
     assert agency["email"] == "" and agency["disqualified"] == ""
     assert any("shared by 6 unrelated businesses" in f for f in agency["flags"])
+
+
+def test_hotels(conn, cfg):
+    dining = add_restaurant(conn, 1, name="Marygreen Manor Hotel", category="",
+                            description="Hotel and restaurant with a two AA rosette menu and weddings")
+    rooms = add_restaurant(conn, 2, name="Station Hotel", category="Hotel", description="Comfortable rooms near the station")
+    in_pub = add_restaurant(conn, 3, name="The Walnut Tree Hotel", category="Pub", description="Sunday roast")
+    qualify_all(conn, cfg)
+    d, r, p = lead(conn, dining), lead(conn, rooms), lead(conn, in_pub)
+    assert d["disqualified"] == "" and "+3 hotel with a restaurant" in d["fit_reasons"] and d["segment"] == "hotel"
+    assert r["disqualified"] == "" and "+0 hotel — no restaurant mentioned" in r["fit_reasons"]
+    assert "hotel: check it has a restaurant" in r["flags"]
+    assert "+3 pub/bar serving food" in p["fit_reasons"]       # a pub with rooms is scored as a pub
 
 
 def test_junk_cleared_personal_kept_and_flagged(conn, cfg):
@@ -151,11 +181,13 @@ def test_closed_and_manual_override(conn, cfg):
 
 
 def test_rescore_one_lead_matches_full_run(conn, cfg):
-    for n in range(6):
-        add_restaurant(conn, n, name="Pepe's Piri Piri", category="Chicken Joint", website="https://pepes.co.uk")
-    target = add_restaurant(conn, 9, name="Pepe's Piri Piri", category="Chicken Joint", website="https://pepes.co.uk")
+    for n in range(11):
+        add_restaurant(conn, n, name="Pepe's Piri Piri", category="Chicken Joint", city=f"Town{n}",
+                       website="https://pepes.co.uk")
+    target = add_restaurant(conn, 20, name="Pepe's Piri Piri", category="Chicken Joint", city="Town20",
+                            website="https://pepes.co.uk")
     qualify.rescore(conn, cfg, [target])
-    assert lead(conn, target)["disqualified"].startswith("chain: same name")
+    assert lead(conn, target)["disqualified"] == "large chain: 12 sites"
 
 
 def test_pecr_flags(conn, cfg):
@@ -173,3 +205,31 @@ def test_address_shared_by_unrelated_businesses_is_flagged(conn, cfg):
     add_restaurant(conn, 2, name="Burger Palace", category="Burger restaurant", email="someone@gmail.com")
     qualify_all(conn, cfg)
     assert any("differently named businesses" in f for f in lead(conn, a)["flags"])
+
+
+def test_duplicate_listings_are_one_site(conn, cfg):
+    # The same venue listed twice (two Facebook pages): one site, not a chain.
+    a = add_restaurant(conn, 1, name="Manor At Abberley", category="Restaurant", city="Abberley",
+                       address="Netherwood Lane", website="https://manorabberley.co.uk")
+    add_restaurant(conn, 2, name="Manor At Abberley", category="Restaurant", city="Abberley",
+                   address="", website="https://manorabberley.co.uk")
+    add_restaurant(conn, 5, name="Manor At Abberley", category="Restaurant", city="Abberley",
+                   address="The Manor, Netherwood Lane, Abberley", website="https://manorabberley.co.uk")
+    # Two branches in one city: two sites.
+    b = add_restaurant(conn, 3, name="Pho Mai", category="Vietnamese restaurant", city="London",
+                       address="1 High St", website="https://phomai.co.uk")
+    add_restaurant(conn, 4, name="Pho Mai", category="Vietnamese restaurant", city="London",
+                   address="22 Market Rd", website="https://phomai.co.uk")
+    qualify_all(conn, cfg)
+    assert not any("small chain" in f for f in lead(conn, a)["flags"])
+    assert not any("several sites" in r for r in lead(conn, a)["fit_reasons"])
+    assert "+2 several sites, one fixed price (2 sites)" in lead(conn, b)["fit_reasons"]
+
+
+def test_count_sites():
+    same = [{"city": "Birmingham", "address": "57 Birch Road East , Witton"},
+            {"city": "Birmingham", "address": "Cater Flame LTD, Unit 57, Birch Road East , Witton"}]
+    assert qualify.count_sites(same) == 1
+    branches = [{"city": "London", "address": "1 High St"}, {"city": "London", "address": "22 Market Rd"},
+                {"city": "Leeds", "address": ""}, {"city": "London", "address": ""}]
+    assert qualify.count_sites(branches) == 3

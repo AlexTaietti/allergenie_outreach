@@ -37,7 +37,7 @@ def cfg():
         "sending": {"daily_limit": 3, "working_days": [1, 2, 3, 4, 5, 6, 7], "working_hours": ["00:00", "23:59"],
                     "min_gap_minutes": 12, "max_gap_minutes": 12, "min_sends_for_bounce_check": 4,
                     "max_bounce_rate": 0.25, "followup_after_days": [4, 7]},
-        "qualify": {"chain_domain_rows": 5, "chain_name_rows": 4, "known_chains": ["nando's", "wagamama"],
+        "qualify": {"large_chain_listings": 10, "shared_domain_rows": 5, "known_chains": ["nando's", "wagamama"],
                     "competitor_markers": ["filter by allergen"]},
     })
 

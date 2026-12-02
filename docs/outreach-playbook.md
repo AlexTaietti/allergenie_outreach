@@ -24,12 +24,11 @@ Allergenie (allergenie.co.uk) is a digital allergen menu for restaurants. Guests
 
 ## Disqualify (don't email)
 
-- Chains and franchises:
-  - a business email domain shared by more than 5 rows
-  - the same normalised name appearing more than 4 times
+- Large chains and franchises (small chains qualify: see Amendments below):
+  - more than 10 sites sharing a name plus a website or business email domain (a venue listed twice counts once)
   - known chains: Nando's, Wagamama, Gordon Ramsay group, Coya, Gaucho, Comptoir Libanais, Filli Cafe, Brasserie Blanc and similar
   - addresses like franchise@
-- Hotels, members' clubs, airport lounges, cinemas and theatres, festivals, and music venues without food.
+- Accommodation without a restaurant (B&Bs, guest houses, hostels, holiday lets), members' clubs, airport lounges, cinemas and theatres, festivals, and music venues without food. Hotels with a restaurant qualify (see Amendments below).
 - Delivery platforms, meal kits, meal prep, manufacturers, wholesalers, coffee roasters, and online-only shops that sell products rather than a menu.
 - Content creators, food bloggers and recipe accounts.
 - **Buffets:** UK guidance requires allergen labelling per dish at the buffet, which Allergenie doesn't replace. That includes businesses whose website mentions a buffet (a Sunday buffet, buffets for private hire).
@@ -141,3 +140,9 @@ Tailored lines, choose up to 2:
 ## Suggested pipeline shape
 
 ingest CSV → normalise and dedupe (stable lead IDs) → disqualify → text fit score → find emails (website crawler; Facebook intro as a fallback) → website and activity checks → final score → draft emails (templates above) → review queue → rate-limited sending → reply, bounce and unsubscribe handling. Every stage should be idempotent and resumable, with cached results keyed by lead ID or URL.
+
+## Amendments
+
+**December 2026: hotels and small chains are leads.**
+- *Hotels with a restaurant qualify.* One of Allergenie's few existing customers is a hotel with a restaurant. They score +3 as a food business when their listing mentions a restaurant or dining; otherwise they're flagged "check it has a restaurant". Their emails use a hotel opening ("hotels with restaurants") and the line "Your breakfast, restaurant, bar and event menus can each live in one account, grouped behind a single QR code." B&Bs, guest houses, hostels and holiday lets are still excluded.
+- *Small chains qualify.* Plan Burrito, a small chain, is a customer, and the fixed price with no per-site fee suits them. Only large chains are excluded: the known national brands, or more than 10 distinct sites on Foodyas (`large_chain_listings`). Small chains score +2 for several sites, get one email per business (not per branch), and are flagged so the real site count and the decision-maker can be checked. An email domain shared by more than 5 listings with *unrelated* names is still treated as an agency or platform address.

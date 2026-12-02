@@ -49,8 +49,12 @@ class Drafts:
 
 @dataclass(frozen=True)
 class Qualify:
-    chain_domain_rows: int = 5
-    chain_name_rows: int = 4
+    # Small chains are good leads (one fixed price, no per-site fee); a business with more
+    # sites than this on Foodyas is a large chain (a venue listed twice counts once).
+    large_chain_listings: int = 10
+    # A business email domain on more than this many listings with unrelated names is an
+    # agency/ordering-platform address (cleared, not a chain).
+    shared_domain_rows: int = 5
     known_chains: tuple[str, ...] = ()
     competitor_markers: tuple[str, ...] = ()
 

@@ -172,7 +172,10 @@ PLATFORM_SITES = re.compile(
     r"facebook\.|fb\.com|instagram\.|linktr\.ee|tiktok\.|twitter\.|(^|\.)x\.com|youtube\.|youtu\.be|"
     r"deliveroo\.|ubereats\.|just-eat\.|justeat\.|opentable\.|tripadvisor\.|google\.|goo\.gl|"
     r"editor\.wix\.com|wix\.com/|etsy\.|amazon\.|square\.site|order\.online|flipdish|sumup|wa\.me|"
-    r"foodhub\.|menulog|resdiary\.|sevenrooms\.|eventbrite\.|whatsapp\.", re.I)
+    r"foodhub\.|menulog|resdiary\.|sevenrooms\.|eventbrite\.|whatsapp\.|"
+    # URL shorteners and link-in-bio pages: shared by unrelated businesses, not a website
+    r"(^|//|\.)(t\.co|bit\.ly|spr\.ly|s\.id|nuvi\.me|tinyurl\.com|ow\.ly|buff\.ly|rebrand\.ly|shor\.by|"
+    r"cutt\.ly|is\.gd|lnk\.bio|linkin\.bio|beacons\.ai|taplink\.cc|msha\.ke|linkr\.bio|direct\.me)(/|$)", re.I)
 
 
 def clean_website(url: str | None) -> str:
@@ -213,7 +216,7 @@ def domain_matches_business(email: str, name: str, website: str = "") -> bool:
             return True
     stem = re.sub(r"[^a-z0-9]", "", _stem(domain))
     squashed = re.sub(r"[^a-z0-9]", "", normalise_name(name))
-    if not stem or not squashed:
+    if len(stem) < 3 or not squashed:   # "t" (t.co) would match almost any name
         return False
     if stem in squashed or squashed in stem:
         return True

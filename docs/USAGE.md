@@ -103,18 +103,22 @@ Runs over every scraped lead. It's idempotent and takes about 10 s for 51k rows.
    junk. Business domains on more than 5 rows with unrelated names are treated as
    agencies and cleared. Addresses you set by hand are only flagged. Personal-looking
    addresses (a gmail unrelated to the name) are **kept** and flagged.
-2. **Disqualify.** Chains and franchises: known chains, a business email domain on
-   more than 5 rows, the same name *and* website or email domain on more than 4
-   rows (so unrelated "Red Lion" pubs don't count), and `franchise@` addresses.
-   Also hotels, members' clubs, airport lounges, cinemas and theatres, festival
-   organisers, music venues without food, meal kits/meal prep/delivery platforms,
-   manufacturers and wholesalers, coffee roasters, shops with no menu, content
-   creators, buffets (including a buffet on their website), existing allergen-filter
-   users, pubs whose kitchen is run by a separate business, closed businesses, and
-   anything already contacted (matched on address, non-free email domain or
-   normalised name).
+2. **Disqualify.** Large chains: known national brands (`known_chains`), or more
+   than `large_chain_listings` (10) distinct sites sharing a name plus a website or
+   business email domain (unrelated "Red Lion" pubs don't count, and a venue listed
+   twice counts once). **Small chains qualify**: they score +2 for several sites and
+   are flagged so you can check the real site count. Also out: accommodation
+   without a restaurant (B&Bs, guest houses, hostels, holiday lets; **hotels with a
+   restaurant qualify**), members' clubs, airport lounges, cinemas and theatres,
+   festival organisers, music venues without food, meal kits/meal prep/delivery
+   platforms, manufacturers and wholesalers, coffee roasters, shops with no menu,
+   content creators, buffets (including a buffet on their website), existing
+   allergen-filter users, pubs whose kitchen is run by a separate business, closed
+   businesses, and anything already contacted (matched on address, non-free email
+   domain or normalised name).
 3. **Score.**
-   - Text: base 3 for a food business (pubs only if they mention food); +3
+   - Text: base 3 for a food business (pubs only if they mention food, hotels only
+     if they mention a restaurant or dining); +3
      free-from/allergies; +2 hidden-allergen cuisine; +2 street food, markets or
      pop-ups; +2 several sites; +1 each for events/catering/hire, changing menus,
      independent or family-run, vegan/vegetarian; −2 business email domain
@@ -127,7 +131,9 @@ Runs over every scraped lead. It's idempotent and takes about 10 s for 51k rows.
    - Tiers: A ≥ 9, B ≥ 6, otherwise C (set in `config/outreach.toml`).
 4. **Flag for review.** Personal-looking address, address shared by differently
    named businesses, domain mismatch, deleted Facebook page, sensitive context, and
-   PECR business type (unknown, or a sole trader/partnership, which is never sent).
+   PECR business type (unknown, or a sole trader/partnership, which is never sent),
+   small chain (check the real site count and who decides), hotel with no restaurant
+   mentioned.
 
 ### `outreach draft`
 

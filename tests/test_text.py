@@ -51,6 +51,10 @@ def test_normalise_name_for_dedupe():
     ("https://deliveroo.co.uk/menu/london/venue", ""),
     ("https://editor.wix.com/html/editor", ""),
     ("https://youtu.be/xyz", ""),
+    ("https://t.co/AbC123", ""),
+    ("http://bit.ly/plan-b", ""),
+    ("https://spr.ly/6011abc", ""),
+    ("https://www.bitly-burgers.co.uk", "https://www.bitly-burgers.co.uk"),
     ("http://[broken", ""),
     ("", ""),
 ])
@@ -62,6 +66,7 @@ def test_domain_match_and_personal_addresses():
     assert text.domain_matches_business("info@uglydumpling.co.uk", "Ugly Dumpling")
     assert text.domain_matches_business("hi@shop.example.com", "Whatever", "https://www.example.com")
     assert not text.domain_matches_business("info@zpos-agency.co.uk", "Ugly Dumpling")
+    assert not text.domain_matches_business("x@t.co", "The Red Lion")   # one-letter stem matches nothing
     assert text.domain_matches_business("mario1972@gmail.com", "Ugly Dumpling")  # free mail is exempt
     assert text.personal_looking("mario1972@gmail.com", "Ugly Dumpling")
     assert not text.personal_looking("uglydumplingldn@gmail.com", "Ugly Dumpling")
