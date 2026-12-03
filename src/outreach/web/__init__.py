@@ -19,7 +19,6 @@ from outreach import appconfig, db, drafts, export, qualify, text
 from outreach.jobs import JOB_KINDS, JobError, JobRunner
 from outreach.mailer import sender
 from outreach.mailer.config import ConfigError, load_config
-from outreach.scrapers import hygiene as hygiene_register
 from outreach.scrapers.website import attempt_for, candidate_emails
 from outreach.settings import Settings, get_settings
 
@@ -264,10 +263,6 @@ def create_app(settings: Settings | None = None) -> Flask:
             "fb_attempt": one("SELECT * FROM fb_attempts WHERE fb_id = ?", r["restaurant_id"]) if r["restaurant_id"] else None,
             "candidates": candidate_emails(conn, r["website"]) if r["website"] else [],
             "drafts": conn.execute("SELECT * FROM drafts WHERE restaurant_id = ? ORDER BY id DESC", (pk,)).fetchall(),
-            "hygiene": one("SELECT * FROM hygiene WHERE fhrs_id = ?", r["fhrs_id"]) if r["fhrs_id"] else None,
-            "osm": one("SELECT p.* FROM hygiene h JOIN osm_places p ON p.osm_ref = h.osm_ref WHERE h.fhrs_id = ?",
-                       r["fhrs_id"]) if r["fhrs_id"] else None,
-            "hygiene_url": hygiene_register.page_url,
             "fields": db.EDITABLE_FIELDS,
             "business_types": db.BUSINESS_TYPES,
             "social_statuses": db.SOCIAL_STATUSES,
@@ -364,92 +359,6 @@ def create_app(settings: Settings | None = None) -> Flask:
         flash("Outcome cleared." if outcome == "clear" else f"Marked {outcome}."
               + (" The address is suppressed." if outcome in ("unsubscribed", "bounced") else ""), "ok")
         return redirect(back(url_for("restaurant", pk=pk)))
-
-    @app.post("/restaurants/<int:pk>/hygiene/reject")
-    def restaurant_hygiene_reject(pk: int):
-        conn = get_db()
-        hygiene_register.reject_link(conn, pk)
-        _requalify(conn, pk)
-        flash("Unlinked from the hygiene register; this match won't be suggested again.", "ok")
-        return redirect(url_for("restaurant", pk=pk))
-
-    # ── Hygiene register ──────────────────────────────────────────────────────
-
-    def register_filters(args) -> tuple[str, list, dict]:
-        f = {"q": (args.get("q") or "").strip(), "authority": (args.get("authority") or "").strip(),
-             "type": args.get("type", ""), "show": args.get("show", "new"), "contact": args.get("contact", "")}
-        where, params = ["h.removed_at IS NULL"], []
-        if f["q"]:
-            where.append("(h.name LIKE ? OR h.postcode LIKE ? OR h.town LIKE ?)")
-            params += [f"%{f['q']}%", f"{f['q'].upper()}%", f"{f['q']}%"]
-        if f["authority"]:
-            where.append("h.authority = ?")
-            params.append(f["authority"])
-        if f["type"]:
-            where.append("h.business_type = ?")
-            params.append(f["type"])
-        if f["show"] == "new":
-            where.append("h.rating LIKE 'Awaiting%' AND r.id IS NULL")
-        elif f["show"] == "unlinked":
-            where.append("r.id IS NULL")
-        elif f["show"] == "linked":
-            where.append("r.id IS NOT NULL")
-        elif f["show"] == "removed":
-            where[0] = "h.removed_at IS NOT NULL"
-        if f["contact"] == "website":
-            where.append("p.website != ''")
-        elif f["contact"] == "any":
-            where.append("p.osm_ref IS NOT NULL")
-        base = ("FROM hygiene h LEFT JOIN restaurants r ON r.fhrs_id = h.fhrs_id "
-                "LEFT JOIN osm_places p ON p.osm_ref = h.osm_ref WHERE " + " AND ".join(where))
-        return base, params, f
-
-    @app.get("/hygiene")
-    def hygiene():
-        conn = get_db()
-        base, params, f = register_filters(request.args)
-        page = max(1, request.args.get("page", 1, type=int))
-        total = conn.execute(f"SELECT COUNT(*) {base}", params).fetchone()[0]
-        addable = conn.execute(f"SELECT COUNT(*) {base} AND r.id IS NULL AND p.website != ''", params).fetchone()[0]
-        rows = conn.execute(f"SELECT h.*, r.id AS lead_id, r.name AS lead_name, p.website AS osm_website, "
-                            f"p.phone AS osm_phone, p.email AS osm_email {base} "
-                            "ORDER BY h.first_seen DESC, h.rating_date DESC, h.name LIMIT ? OFFSET ?",
-                            [*params, PAGE_SIZE, (page - 1) * PAGE_SIZE]).fetchall()
-        stats = conn.execute("SELECT COUNT(*) AS total, SUM(removed_at IS NULL AND rating LIKE 'Awaiting%') AS new, "
-                             "SUM(removed_at IS NOT NULL) AS removed, COUNT(DISTINCT authority) AS councils, "
-                             "SUM(osm_ref IS NOT NULL) AS on_osm FROM hygiene").fetchone()
-        linked = conn.execute("SELECT COUNT(*) FROM restaurants WHERE fhrs_id IS NOT NULL").fetchone()[0]
-        authorities = [a for (a,) in conn.execute("SELECT DISTINCT authority FROM hygiene ORDER BY 1")]
-        return render_template("hygiene.html", rows=rows, total=total, page=page, addable=addable,
-                               pages=max(1, ceil(total / PAGE_SIZE)), f=f, stats=stats, linked=linked,
-                               authorities=authorities, types=list(hygiene_register.FOOD_SERVICE_TYPES.values()),
-                               hygiene_url=hygiene_register.page_url, kind=JOB_KINDS["hygiene"],
-                               osm_kind=JOB_KINDS["osm"])
-
-    @app.post("/hygiene/add-listed")
-    def hygiene_add_listed():
-        conn = get_db()
-        base, params, _ = register_filters(request.form)
-        ids = [i for (i, w) in conn.execute(
-            f"SELECT h.fhrs_id, p.website {base} AND r.id IS NULL AND p.website != '' LIMIT 2000", params)
-            if text.clean_website(w)]
-        added = [hygiene_register.add_as_lead(conn, i) for i in ids]
-        if added:
-            qualify.rescore(conn, cfg(), added)
-        flash(f"Added {len(added)} businesses as leads. Next: Jobs → Find emails on websites.", "ok")
-        return redirect(url_for("hygiene", **{k: v for k, v in request.form.items() if k in
-                                               ("q", "authority", "type", "show", "contact")}))
-
-    @app.post("/hygiene/<int:fhrs_id>/add")
-    def hygiene_add(fhrs_id: int):
-        conn = get_db()
-        try:
-            pk = hygiene_register.add_as_lead(conn, fhrs_id)
-        except LookupError:
-            abort(404)
-        _requalify(conn, pk)
-        flash("Added as a lead. Add their website or email to contact them.", "ok")
-        return redirect(url_for("restaurant", pk=pk))
 
     # ── Review queue ──────────────────────────────────────────────────────────
 

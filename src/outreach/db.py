@@ -49,7 +49,7 @@ BUSINESS_TYPES = ("unknown", "corporate", "sole_trader", "partnership")
 SOCIAL_STATUSES = ("", "recent", "quiet", "stale", "deleted", "closed", "age_gated")
 OUTCOMES = ("replied", "bounced", "unsubscribed")
 
-EMAIL_SOURCES = ("foodyas", "website", "facebook", "osm", "manual", "legacy")
+EMAIL_SOURCES = ("foodyas", "website", "facebook", "manual", "legacy")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -202,6 +202,11 @@ CREATE INDEX IF NOT EXISTS idx_drafts_status     ON drafts(status);
 CREATE INDEX IF NOT EXISTS idx_drafts_email      ON drafts(email);
 """
 
+# Versions 3 and 4 belonged to the FSA hygiene-register and OpenStreetMap imports, which
+# were removed (Dec 2026, see git history to bring them back). Their tables stay unused:
+# the migrations are kept so schema numbering never goes backwards for databases that
+# already ran them. The next schema change is version 5.
+#
 # Version 3: the Food Hygiene Rating register (FSA open data) and links to it.
 MIGRATION_V3 = """
 CREATE TABLE IF NOT EXISTS hygiene (

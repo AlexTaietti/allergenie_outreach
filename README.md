@@ -87,8 +87,6 @@ Everything in the web UI is also a command:
 
 ```bash
 outreach scrape foodyas --city Bristol
-outreach hygiene --authority Bristol     # FSA hygiene register: new openings, closures
-outreach osm --authority Bristol --add-leads new   # websites from OpenStreetMap
 outreach scrape websites                 # 8 sites at a time, polite, best leads first
 outreach scrape facebook                 # 40 pages per run (login wall after ~45–50)
 outreach qualify

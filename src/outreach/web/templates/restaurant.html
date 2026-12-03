@@ -7,7 +7,7 @@
   {% if r.final_score is not none %}<span class="tier t{{ r.fit_tier }}">{{ r.fit_tier }} · {{ r.final_score }}</span>{% endif %}
   {{ status_pill(r.state) }}</h1>
 <p class="links">
-  {% if r.foodyas_url.startswith('http') %}<a href="{{ r.foodyas_url }}" target="_blank" rel="noopener noreferrer">Foodyas</a>{% endif %}
+  {% if r.foodyas_url %}<a href="{{ r.foodyas_url }}" target="_blank" rel="noopener noreferrer">Foodyas</a>{% endif %}
   {% if r.restaurant_id %}<a href="https://www.facebook.com/{{ r.restaurant_id }}" target="_blank" rel="noopener noreferrer">Facebook</a>{% endif %}
   {% if r.website %}<a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">Website</a>{% endif %}
   {% if r.instagram %}<a href="{{ r.instagram }}" target="_blank" rel="noopener noreferrer">Instagram</a>{% endif %}
@@ -134,24 +134,6 @@
         {% endif %}
       {% elif r.website %}<p class="muted">Not crawled yet.</p>
       {% else %}<p class="muted">No website.</p>{% endif %}
-
-      <h2>Food hygiene register</h2>
-      {% if hygiene %}
-        <p><a href="{{ hygiene_url(hygiene.fhrs_id) }}" target="_blank" rel="noopener noreferrer">{{ hygiene.name }}</a>
-          <span class="muted">· {{ hygiene.business_type }}</span></p>
-        <p class="muted small">{{ hygiene.address }} {{ hygiene.postcode }} · {{ hygiene.authority }}</p>
-        <p>{% if hygiene.rating.startswith('Awaiting') %}<span class="pill running">newly registered: awaiting first inspection</span>
-           {% else %}Rating <b>{{ hygiene.rating }}</b> <span class="muted small">({{ hygiene.rating_date }})</span>{% endif %}
-           {% if hygiene.removed_at %}<span class="pill bad">left the register {{ hygiene.removed_at[:10] }}: may have closed</span>{% endif %}</p>
-        {% if osm %}<p class="small">OpenStreetMap: {% if osm.website %}<a href="{{ osm.website }}" target="_blank" rel="noopener noreferrer">{{ osm.website|truncate(40) }}</a>{% endif %}
-          <span class="muted">{{ osm.phone }} {{ osm.email }} · {{ hygiene.osm_distance|int }} m away · © OpenStreetMap contributors</span></p>{% endif %}
-        {% if r.fhrs_match != 'added' %}
-          <form method="post" action="{{ url_for('restaurant_hygiene_reject', pk=r.id) }}" class="inline">
-            {{ csrf() }}<span class="muted small">Matched on {{ r.fhrs_match|replace('+', ' + ') }}.</span>
-            <button class="small">Not this business</button>
-          </form>
-        {% endif %}
-      {% else %}<p class="muted">Not matched to the register{{ '' }}.</p>{% endif %}
 
       <h2>Facebook</h2>
       {% if fb_attempt %}

@@ -175,34 +175,3 @@ def test_clear_imported_sends_button(client, conn):
     assert "Cleared 1 imported" in r.get_data(as_text=True)
     assert conn.execute("SELECT COUNT(*) FROM email_sends").fetchone()[0] == 0
     assert "Clear imported records" not in client.get("/").get_data(as_text=True)
-
-
-def test_hygiene_register_page_and_add_as_lead(client, conn):
-    from tests.test_hygiene import FILE
-    from outreach.scrapers import hygiene
-    assert "Import hygiene register" in client.get("/hygiene").get_data(as_text=True)   # empty: offers the import
-    hygiene.store(conn, "900", hygiene.parse_file(FILE))
-    page = client.get("/hygiene?show=new").get_data(as_text=True)
-    assert "New Noodle Bar" in page and "Add as lead" in page and "Ugly Dumpling" not in page.split("<tbody>")[1]
-    r = client.post("/hygiene/3/add", data={"csrf": csrf(client)})
-    pk = int(r.headers["Location"].rsplit("/", 1)[1])
-    lead_page = client.get(f"/restaurants/{pk}").get_data(as_text=True)
-    assert "newly registered: awaiting first inspection" in lead_page and "Foodyas</a>" not in lead_page
-
-
-def test_register_bulk_add_with_website(client, conn):
-    from tests.test_hygiene import FILE
-    from tests.test_osm import OVERPASS
-    from outreach.scrapers import hygiene, osm
-    rows = hygiene.parse_file(FILE)
-    for r in rows:
-        r["latitude"], r["longitude"] = 51.5100, -0.1300
-    hygiene.store(conn, "900", rows)
-    osm.store(conn, "900", osm.parse_elements(OVERPASS))
-    osm.match(conn)
-    page = client.get("/hygiene?show=unlinked&contact=website").get_data(as_text=True)
-    assert "newnoodle.co.uk" in page and "OpenStreetMap contributors" in page
-    r = client.post("/hygiene/add-listed", data={"csrf": csrf(client), "show": "unlinked", "contact": "website"},
-                    follow_redirects=True)
-    assert "Added 2 businesses as leads" in r.get_data(as_text=True)      # not the Facebook-only hotel
-    assert conn.execute("SELECT COUNT(*) FROM restaurants WHERE fhrs_match = 'added'").fetchone()[0] == 2

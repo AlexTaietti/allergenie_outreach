@@ -85,9 +85,9 @@ CLOSED_TEXT = _R(r"permanently closed|we have (now )?closed|closed (our doors )?
 
 FREE_FROM = _R(r"gluten[- ]?free|coeliac|celiac|dairy[- ]?free|free[- ]from|allergy[- ]friendly|allergens?\b|"
                r"nut[- ]free|egg[- ]free|food allerg")
-STREET = _R(r"street food|market stall|mobile caterer|food (truck|van|stand|stall|trailer)|\bvans?\b|\bstalls?\b|pop[- ]?ups?|"
+STREET = _R(r"street food|market stall|food (truck|van|stand|stall|trailer)|\bvans?\b|\bstalls?\b|pop[- ]?ups?|"
             r"festivals?\b|\bmarkets?\b")
-STREET_TRADER = _R(r"market stall|mobile caterer|food (truck|van|stand|stall|trailer)|\bvan\b|\bstall\b|pop[- ]?up|"
+STREET_TRADER = _R(r"market stall|food (truck|van|stand|stall|trailer)|\bvan\b|\bstall\b|pop[- ]?up|"
                    r"catering (van|trailer)|horsebox")
 MULTI_SITE_TEXT = _R(r"\b(two|three|four|five|both|all|our) (of our )?(sites|locations|branches|restaurants|shops|"
                      r"venues|cafes|cafés|bakeries)\b")
@@ -148,20 +148,6 @@ SOCIAL_SCORES = {"recent": 2, "quiet": 0, "stale": -2, "deleted": -3, "age_gated
 
 
 # ── Scoring one lead ──────────────────────────────────────────────────────────
-
-CATEGORY_FROM_REGISTER = {
-    "Restaurant/Cafe/Canteen": "Restaurant",
-    "Takeaway/sandwich shop": "Takeaway",
-    "Pub/bar/nightclub": "Pub",
-    "Hotel/bed & breakfast/guest house": "Hotel",
-    "Mobile caterer": "Mobile caterer",
-    "Other catering premises": "Caterer",
-}
-
-
-def is_awaiting_inspection(rating: str | None) -> bool:
-    return bool(re.search(r"awaiting\s*inspection", rating or "", re.I))
-
 
 def is_hotel(row: dict) -> bool:
     """A hotel/resort by category, or by name when the category isn't a food business."""
@@ -399,7 +385,7 @@ def _findings_by_key(conn: sqlite3.Connection) -> dict[str, dict]:
 
 
 _COLUMNS = ("id, name, city, address, category, description, website, email, email_source, business_type, "
-            "manual_status, contacted, social_status, last_post, sensitive_note, normalised_name, fhrs_id")
+            "manual_status, contacted, social_status, last_post, sensitive_note, normalised_name")
 
 
 def _population(conn: sqlite3.Connection, targets: list[dict]) -> list[dict]:
@@ -504,30 +490,16 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
                        if r["normalised_name"] and (r["email"] in sent_emails or r["contacted"].strip()
                                                     or r["id"] in contacted_ids)}
 
-    hygiene = {h["fhrs_id"]: dict(h) for h in conn.execute(
-        "SELECT fhrs_id, business_type, rating, rating_date, removed_at FROM hygiene WHERE fhrs_id IN "
-        "(SELECT fhrs_id FROM restaurants WHERE fhrs_id IS NOT NULL)")}
-
     counts: Counter = Counter()
     updates = []
     for r in rows:
         if r["id"] not in target_ids:
             continue
-        h = hygiene.get(r["fhrs_id"]) if r["fhrs_id"] else None
-        if h and not r["category"]:
-            # The register's type fills a blank Foodyas category. Its combined types are
-            # mapped so a hotel isn't read as a B&B, nor a pub as a nightclub.
-            r["category"] = CATEGORY_FROM_REGISTER.get(h["business_type"], h["business_type"])
         findings = findings_by_key.get(db.website_key(text.clean_website(r["website"]))) if r["website"] else None
         findings = findings or {}
         domain = text.email_domain(r["email"]) if r["email"] and not text.is_free_email(r["email"]) else ""
         n_count = max(name_counts.get(r["id"], 1), domain_sites.get(domain, 1), host_sites.get(r["id"], 1))
         scored = score_lead(r, findings=findings, name_count=n_count, cfg=cfg)
-        if h and is_awaiting_inspection(h["rating"]) and not h["removed_at"]:
-            scored["fit_score"] += 1
-            scored["final_score"] += 1
-            scored["fit_tier"] = cfg.tier(scored["final_score"])
-            scored["fit_reasons"].append("+1 newly registered food business (awaiting its first hygiene inspection)")
         reason = disqualify_reason(r, findings=findings, social=scored["social"], cfg=cfg)
         contacted_self = r["id"] in contacted_ids or r["email"] in sent_emails or r["contacted"].strip()
         if not reason:
@@ -539,8 +511,6 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
                 reason = "already contacted (same business: matching domain or name)"
 
         flags = r["flags"]
-        if h and h["removed_at"]:
-            flags.append(f"left the food hygiene register on {h['removed_at'][:10]} — may have closed")
         if 2 <= n_count <= cfg.qualify.large_chain_listings:
             flags.append(f"small chain: {n_count} sites on Foodyas — check how many it really has and who decides")
         if is_hotel(r) and not RESTAURANT_MENTION.search(f"{r['category']} {r['description']}"):
