@@ -344,11 +344,27 @@ def save_detail(conn: sqlite3.Connection, record: dict) -> None:
     )
 
 
-def set_email(conn: sqlite3.Connection, restaurant_pk: int, email: str, source: str) -> None:
+def set_email(conn: sqlite3.Connection, restaurant_pk: int, email: str, source: str) -> int:
+    """Set a lead's email. Returns how many unsent drafts were re-pointed to it."""
     conn.execute(
         "UPDATE restaurants SET email = ?, email_source = ?, updated_at = ? WHERE id = ?",
         (norm_email(email), source if email else "", now(), restaurant_pk),
     )
+    return retarget_drafts(conn, restaurant_pk, email)
+
+
+def retarget_drafts(conn: sqlite3.Connection, restaurant_pk: int, email: str) -> int:
+    """Point a lead's unsent first-email drafts at its (new) address. A draft that was
+    blocked or failed because of the old address goes back to review. Follow-ups keep
+    their address: they reply in the original thread."""
+    cur = conn.execute(
+        "UPDATE drafts SET email = ?, updated_at = ?, "
+        "status = CASE WHEN status IN ('blocked', 'failed') THEN 'draft' ELSE status END, "
+        "error = CASE WHEN status IN ('blocked', 'failed') THEN '' ELSE error END "
+        "WHERE restaurant_id = ? AND kind = 'initial' AND email != ? "
+        "AND status IN ('draft', 'approved', 'blocked', 'failed', 'rejected')",
+        (norm_email(email), now(), restaurant_pk, norm_email(email)))
+    return cur.rowcount
 
 
 def update_restaurant(conn: sqlite3.Connection, restaurant_pk: int, changes: dict) -> None:
@@ -366,6 +382,7 @@ def update_restaurant(conn: sqlite3.Connection, restaurant_pk: int, changes: dic
         current = conn.execute("SELECT email FROM restaurants WHERE id = ?", (restaurant_pk,)).fetchone()
         if current and current["email"] != sets["email"]:
             sets["email_source"] = "manual" if sets["email"] else ""
+            retarget_drafts(conn, restaurant_pk, sets["email"])
     if "do_not_contact" in changes:
         sets["do_not_contact"] = 1 if changes["do_not_contact"] else 0
     if not sets:

@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from outreach import appconfig, db, drafts, export, qualify
+from outreach import appconfig, db, drafts, export, qualify, text
 from outreach.jobs import JOB_KINDS, JobError, JobRunner
 from outreach.mailer import sender
 from outreach.mailer.config import ConfigError, load_config
@@ -279,13 +279,19 @@ def create_app(settings: Settings | None = None) -> Flask:
             abort(404)
         changes = {f: request.form.get(f, "") for f in db.EDITABLE_FIELDS + db.REVIEW_FIELDS if f in request.form}
         changes["do_not_contact"] = request.form.get("do_not_contact") == "on"
-        if changes.get("email") and "@" not in changes["email"]:
+        new_email = db.norm_email(changes.get("email", ""))
+        if new_email and text.email_problem(new_email) in ("malformed", "encoded junk"):
             flash("That doesn't look like an email address — not saved.", "error")
             return redirect(url_for("restaurant", pk=pk))
+        old_email = db.get_restaurant(conn, pk)["email"]
         with db.transaction(conn):
             db.update_restaurant(conn, pk, changes)
         _requalify(conn, pk)
-        flash("Saved and re-scored.", "ok")
+        if "email" in changes and new_email != old_email and new_email:
+            for note in email_change_notes(conn, pk, new_email):
+                flash(note, "error")
+        flash("Saved and re-scored." + (" Unsent drafts now go to the new address."
+                                         if "email" in changes and new_email != old_email else ""), "ok")
         return redirect(url_for("restaurant", pk=pk))
 
     @app.post("/restaurants/<int:pk>/email")
@@ -408,6 +414,18 @@ def create_app(settings: Settings | None = None) -> Flask:
             abort(404)
         action = request.form.get("action", "save")
         editable = row["status"] in ("draft", "rejected", "approved", "blocked", "failed")
+        new_email = db.norm_email(request.form.get("email", row["email"]))
+        if editable and row["kind"] == "initial" and new_email != row["email"]:
+            if text.email_problem(new_email) in ("empty", "malformed", "encoded junk"):
+                flash(f"“{new_email or '(empty)'}” isn't an email address — the address wasn't changed.", "error")
+                return redirect(back(url_for("review")) + f"#d{draft_id}")
+            with db.transaction(conn):
+                db.set_email(conn, row["restaurant_id"], new_email, "manual")
+            qualify.rescore(conn, c, [row["restaurant_id"]])
+            for note in email_change_notes(conn, row["restaurant_id"], new_email):
+                flash(note, "error")
+            flash(f"Address changed to {new_email}.", "ok")
+            row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
         with db.transaction(conn):
             if editable and "body" in request.form:
                 drafts.update_draft(conn, draft_id, request.form.get("subject", row["subject"]),
@@ -432,6 +450,25 @@ def create_app(settings: Settings | None = None) -> Flask:
             elif action == "save":
                 flash("Saved.", "ok")
         return redirect(back(url_for("review")) + f"#d{draft_id}")
+
+    def email_change_notes(conn, restaurant_pk: int, email: str) -> list[str]:
+        """Warnings worth seeing right after changing an address by hand."""
+        notes = []
+        problem = text.email_problem(email)
+        if problem:
+            notes.append(f"Check {email}: {problem}.")
+        if conn.execute("SELECT 1 FROM suppressions WHERE email = ?", (email,)).fetchone():
+            notes.append(f"{email} is suppressed — it won't be sent.")
+        if conn.execute("SELECT 1 FROM email_sends WHERE email = ? AND status = 'sent'", (email,)).fetchone():
+            notes.append(f"{email} has already been emailed — it won't be sent again.")
+        others = conn.execute("SELECT name FROM restaurants WHERE email = ? AND id != ? LIMIT 3",
+                              (email, restaurant_pk)).fetchall()
+        if others:
+            notes.append(f"{email} is also on: {', '.join(o['name'] for o in others)}.")
+        lead = db.get_restaurant(conn, restaurant_pk)
+        if lead["disqualified"] and lead["manual_status"] != "include":
+            notes.append(f"With this address the lead is disqualified: {lead['disqualified']}.")
+        return notes
 
     @app.get("/outreach")
     def outreach():

@@ -60,6 +60,8 @@ outreach web              # http://127.0.0.1:5000
    what to check: personal-looking addresses (kept on purpose), domain
    mismatches, odd greeting names, a deleted Facebook page, sensitive context,
    and PECR business type. Anything marked ✗ breaks a rule and blocks approval.
+   If the address is wrong, change it in the draft's **To** field: it's saved on the
+   lead (and kept by every future qualify run) and checked again.
 2. **Send approved emails**: start the send job and leave it running. It sends one
    email at a time, 12–35 minutes apart, in working hours, up to the daily
    limit, and pauses itself if bounces go above 2.5%. First emails are plain text

@@ -31,7 +31,7 @@
           <div class="muted small">
             #{{ d.id }} · {{ {'initial': 'first email', 'followup': 'follow-up', 'form': 'contact form'}[d.kind] }}
             {% if d.variant %}· {{ d.variant|replace('_', ' ') }}{% endif %}
-            {% if d.email %}· to <b>{{ d.email }}</b> ({{ d.email_source or 'source unknown' }}){% elif d.kind == 'form' and d.website %}· <a href="{{ d.website }}" target="_blank" rel="noopener noreferrer">open their website</a>{% endif %}
+            {% if d.email and (d.status == 'sent' or d.kind != 'initial') %}· to <b>{{ d.email }}</b>{% elif d.email %}· address from {{ d.email_source or 'unknown source' }}{% elif d.kind == 'form' and d.website %}· <a href="{{ d.website }}" target="_blank" rel="noopener noreferrer">open their website</a>{% endif %}
             · {{ d.business_type|replace('_', ' ') }}
             {% if d.sent_at %}· sent {{ d.sent_at }} UTC{% endif %}
           </div>
@@ -48,6 +48,10 @@
         {% else %}
           <form method="post" action="{{ url_for('review_update', draft_id=d.id) }}">
             {{ csrf() }}<input type="hidden" name="next" value="{{ request.full_path }}">
+            {% if d.kind == 'initial' %}
+              <label>To <span class="muted small">— wrong address? Change it here: it's saved on the lead and re-checked</span>
+                <input name="email" type="email" value="{{ d.email }}" required></label>
+            {% endif %}
             {% if d.kind != 'form' %}<label>Subject <input name="subject" value="{{ d.subject }}"></label>{% endif %}
             <label>Body <span class="muted small" data-count-for="body-{{ d.id }}"></span>
               <textarea name="body" id="body-{{ d.id }}" rows="22" spellcheck="true">{{ d.body }}</textarea></label>

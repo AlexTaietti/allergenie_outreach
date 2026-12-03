@@ -173,6 +173,12 @@ Deliverability choices, all in the `[drafts]` section of `config/outreach.toml`:
 Each lead's version is chosen deterministically, so redrafting gives the same
 email, and recorded in `drafts.variant` (e.g. `short-b`, `full-a`, `full-a-link`).
 
+**Wrong address?** Change it in the draft's **To** field in the review queue, or in the
+lead's Details. Either way it's saved on the lead as a manual address (qualify never
+overwrites it), the lead is re-scored, unsent first-email drafts switch to it (a draft
+blocked over the old address goes back to review), and you're warned if the new
+address is suppressed, already emailed, junk-looking or used by another business.
+
 The linter blocks approval on a price, "free"/"trial", more than one link, HTML
 or images, "keeps you compliant"/"required by law", or unfilled placeholders. It
 warns on specific nut names or flattery.

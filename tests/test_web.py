@@ -120,3 +120,47 @@ def test_run_job_end_to_end(client, conn, cfg):
     log = client.get(f"/jobs/{job_id}/log").get_json()["text"]
     assert "[DRY RUN] would send" in log and "hello@littlethai.co.uk" in log
     assert conn.execute("SELECT status FROM drafts").fetchone()[0] == "approved"
+
+
+def test_change_address_from_the_review_queue(client, conn, cfg):
+    token = csrf(client)
+    client.post("/restaurants/1/draft", data={"csrf": token, "kind": "initial"})
+    d = conn.execute("SELECT * FROM drafts").fetchone()
+    assert 'name="email"' in client.get("/review").get_data(as_text=True)
+    # not an address: nothing changes
+    r = client.post(f"/review/{d['id']}", data={"csrf": token, "action": "save", "email": "nonsense",
+                                                "subject": d["subject"], "body": d["body"]}, follow_redirects=True)
+    assert "isn" in r.get_data(as_text=True) and conn.execute("SELECT email FROM drafts").fetchone()[0] == d["email"]
+    # a real address: draft + lead updated, marked manual, approved in one go
+    r = client.post(f"/review/{d['id']}", data={"csrf": token, "action": "approve", "email": " Owner@LittleThai.co.uk ",
+                                                "subject": d["subject"], "body": d["body"]}, follow_redirects=True)
+    assert "Address changed to owner@littlethai.co.uk" in r.get_data(as_text=True)
+    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (d["id"],)).fetchone()
+    assert (row["email"], row["status"]) == ("owner@littlethai.co.uk", "approved")
+    lead = db.get_restaurant(conn, 1)
+    assert (lead["email"], lead["email_source"]) == ("owner@littlethai.co.uk", "manual")
+
+
+def test_change_address_warns_about_problems(client, conn):
+    token = csrf(client)
+    client.post("/restaurants/1/draft", data={"csrf": token, "kind": "initial"})
+    d = conn.execute("SELECT * FROM drafts").fetchone()
+    with db.transaction(conn):
+        db.suppress(conn, "jobs@littlethai.co.uk", "test")
+    page = client.post(f"/review/{d['id']}", data={"csrf": token, "action": "save", "email": "jobs@littlethai.co.uk",
+                                                   "subject": d["subject"], "body": d["body"]},
+                       follow_redirects=True).get_data(as_text=True)
+    assert "is suppressed" in page and "jobs@ is not a business contact" in page
+
+
+def test_lead_page_email_change_repoints_unsent_drafts(client, conn, cfg):
+    token = csrf(client)
+    client.post("/restaurants/1/draft", data={"csrf": token, "kind": "initial"})
+    did = conn.execute("SELECT id FROM drafts").fetchone()[0]
+    with db.transaction(conn):
+        assert drafts.approve(conn, did, cfg) == []
+        conn.execute("UPDATE drafts SET status = 'blocked', error = 'address is suppressed' WHERE id = ?", (did,))
+    r = client.post("/restaurants/1", data={"csrf": token, "email": "new@littlethai.co.uk"}, follow_redirects=True)
+    assert "Unsent drafts now go to the new address" in r.get_data(as_text=True)
+    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
+    assert (row["email"], row["status"], row["error"]) == ("new@littlethai.co.uk", "draft", "")
