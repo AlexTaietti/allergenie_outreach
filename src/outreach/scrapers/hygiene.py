@@ -256,13 +256,18 @@ def add_as_lead(conn: sqlite3.Connection, fhrs_id: int) -> int:
         return existing["id"]
     name = h["name"].title() if h["name"].isupper() else h["name"]
     name = re.sub(r"['’]S\b", "'s", name)
+    osm = (conn.execute("SELECT website, phone, email FROM osm_places WHERE osm_ref = ?", (h["osm_ref"],)).fetchone()
+           if h["osm_ref"] else None)
     ts = db.now()
     with db.transaction(conn):
         cur = conn.execute(
-            "INSERT INTO restaurants (foodyas_url, name, city, category, address, detail_scraped_at, created_at, "
-            "updated_at, fhrs_id, fhrs_match) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'added')",
+            "INSERT INTO restaurants (foodyas_url, name, city, category, address, website, phone, email, email_source, "
+            "detail_scraped_at, created_at, updated_at, fhrs_id, fhrs_match) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'added')",
             (f"fhrs:{fhrs_id}", name, h["town"].title() if h["town"].isupper() else h["town"], h["business_type"],
-             ", ".join(filter(None, [h["address"], h["postcode"]])), ts, ts, ts, fhrs_id))
+             ", ".join(filter(None, [h["address"], h["postcode"]])),
+             osm["website"] if osm else "", osm["phone"] if osm else "", osm["email"] if osm else "",
+             "osm" if osm and osm["email"] else "", ts, ts, ts, fhrs_id))
     return cur.lastrowid
 
 

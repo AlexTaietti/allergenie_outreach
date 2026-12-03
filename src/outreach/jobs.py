@@ -128,6 +128,13 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
             "re-score: new openings, closures, business types. All UK councils take a while the first time.",
             [Option("authority", "Only councils matching", help="e.g. Leeds (blank = all)"),
              Option("refresh", "Download every file again", "bool")]),
+    JobKind("osm", "Find websites on OpenStreetMap", ["osm"],
+            "Match hygiene-register businesses to OpenStreetMap places nearby with the same name, and copy "
+            "their website, phone and email onto leads. Run after the register import; then crawl websites.",
+            [Option("authority", "Only councils matching", help="e.g. Leeds (blank = all imported)"),
+             Option("add_leads", "Also add as leads", "choice", default="", choices=("", "new", "all"),
+                    help="register businesses with a website: new openings or all"),
+             Option("refresh", "Fetch again (even within 30 days)", "bool")]),
     JobKind("qualify", "Qualify & score", ["qualify"],
             "Clean junk emails, apply the disqualification rules, score fit and flag leads for review. "
             "Run after any scrape.", []),
@@ -158,7 +165,7 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
 ]}
 
 # Kinds that must never run twice at once.
-EXCLUSIVE = {"send", "foodyas", "facebook", "websites", "verify", "qualify", "draft", "inbox", "hygiene"}
+EXCLUSIVE = {"send", "foodyas", "facebook", "websites", "verify", "qualify", "draft", "inbox", "hygiene", "osm"}
 
 
 class JobRunner:

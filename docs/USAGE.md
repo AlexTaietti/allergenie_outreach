@@ -116,6 +116,37 @@ What it adds:
 The whole UK (363 councils, about 600,000 businesses, of which roughly half are food
 service) takes a while the first time; later runs only fetch changed files.
 
+### `outreach osm`
+
+Finds **websites (and phones, sometimes emails)** for hygiene-register businesses on
+OpenStreetMap, through the public Overpass API. For each council already imported
+with `outreach hygiene`, one query fetches the named food places (restaurants, cafés,
+pubs, bars, takeaways, ice cream, hotels…) that carry a website, phone or email, inside
+the council's area. Each register entry is matched to a place **within 150 m whose
+name agrees** ("Costa" matches "Costa Coffee"; generic names like "The Cafe" must be
+identical and within 50 m).
+
+Then:
+- leads linked to a matched entry get the website, phone or email **if they have none**;
+- the Register page shows them, and **Add as lead** copies them across (the page can
+  also add every listed business that has a website in one go);
+- `--add-leads new|all` creates leads for register businesses with a website: new
+  openings only, or all of them;
+- then **Find emails on websites** finds the email as usual.
+
+| Flag | Description |
+|------|-------------|
+| `--authority NAME` | Only councils whose name contains NAME |
+| `--add-leads new\|all` | Add register businesses with a website as leads |
+| `--refresh` | Fetch again even if fetched in the last 30 days |
+| `--endpoint URL` | Overpass server(s) to use (repeatable). Default: overpass-api.de, then the overpass.kumi.systems mirror |
+| `--no-qualify` | Don't re-score afterwards |
+
+Overpass is a free shared service: queries are paced, retried with back-off when it's
+busy, and a council isn't fetched again for 30 days. If it stays busy, that council is
+skipped; run it again later. Map data © OpenStreetMap contributors (ODbL), credited
+wherever it's shown.
+
 ### `outreach verify`
 
 MX lookup plus SMTP `RCPT TO` check for every unverified address. Sends nothing.

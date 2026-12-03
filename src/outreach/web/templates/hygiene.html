@@ -4,8 +4,8 @@
 {% block content %}
 <h1>Food hygiene register</h1>
 <p class="muted">The Food Standards Agency's register of food businesses, kept up to date by councils. It confirms
-  leads are still trading, spots new openings, and lists businesses Foodyas doesn't have. It has <b>no website, phone
-  or email</b>: add a business as a lead, then add its website or email.</p>
+  leads are still trading, spots new openings, and lists businesses Foodyas doesn't have. It has no contact details
+  of its own: websites and phones come from OpenStreetMap, then the website crawler finds the email.</p>
 
 {% if not stats.total %}
   <section class="card">{{ job_form(kind, next=request.full_path) }}</section>
@@ -13,23 +13,34 @@
   <p class="muted small">{{ stats.total|num }} food businesses from {{ stats.councils }} councils ·
     {{ linked|num }} leads linked · <a href="{{ url_for('hygiene', show='new') }}">{{ stats.new|num }} awaiting first inspection</a> ·
     <a href="{{ url_for('hygiene', show='removed') }}">{{ stats.removed|num }} left the register</a> ·
-    <a href="{{ url_for('jobs') }}#hygiene">update</a></p>
+    {{ stats.on_osm|num }} matched on OpenStreetMap ·
+    <a href="{{ url_for('jobs') }}#hygiene">update register</a> · <a href="{{ url_for('jobs') }}#osm">find websites</a></p>
   <form class="filters" method="get">
-    <input type="search" name="q" value="{{ q }}" placeholder="Name, town or postcode">
+    <input type="search" name="q" value="{{ f.q }}" placeholder="Name, town or postcode">
     <select name="authority"><option value="">Any council</option>
-      {% for a in authorities %}<option {{ 'selected' if a == authority }}>{{ a }}</option>{% endfor %}</select>
+      {% for a in authorities %}<option {{ 'selected' if a == f.authority }}>{{ a }}</option>{% endfor %}</select>
     <select name="type"><option value="">Any type</option>
-      {% for t in types %}<option {{ 'selected' if t == btype }}>{{ t }}</option>{% endfor %}</select>
+      {% for t in types %}<option {{ 'selected' if t == f.type }}>{{ t }}</option>{% endfor %}</select>
     <select name="show">
       {% for v, l in [('new', 'New openings, not a lead yet'), ('unlinked', 'Not a lead yet'), ('linked', 'Linked to a lead'), ('removed', 'Left the register'), ('all', 'All')] %}
-        <option value="{{ v }}" {{ 'selected' if show == v }}>{{ l }}</option>{% endfor %}
+        <option value="{{ v }}" {{ 'selected' if f.show == v }}>{{ l }}</option>{% endfor %}
+    </select>
+    <select name="contact">
+      {% for v, l in [('', 'Any contact details'), ('website', 'Has a website'), ('any', 'Has website, phone or email')] %}
+        <option value="{{ v }}" {{ 'selected' if f.contact == v }}>{{ l }}</option>{% endfor %}
     </select>
     <button type="submit" class="primary">Filter</button>
   </form>
+  {% if addable %}
+    <form method="post" action="{{ url_for('hygiene_add_listed') }}" class="inline">
+      {{ csrf() }}{% for k in ['q', 'authority', 'type', 'show', 'contact'] %}<input type="hidden" name="{{ k }}" value="{{ f[k] }}">{% endfor %}
+      <button class="small primary" data-confirm="Add the {{ addable }} listed businesses that have a website as leads (up to 2,000)?">Add the {{ addable|num }} listed with a website as leads</button>
+    </form>
+  {% endif %}
   {{ pager(page, pages, total) }}
   <div class="table-wrap">
   <table class="data">
-    <thead><tr><th>Business</th><th>Type</th><th>Address</th><th>Rating</th><th>Lead</th></tr></thead>
+    <thead><tr><th>Business</th><th>Type</th><th>Address</th><th>Rating</th><th>Contact (OpenStreetMap)</th><th>Lead</th></tr></thead>
     <tbody>
     {% for h in rows %}
       <tr>
@@ -39,13 +50,16 @@
         <td>{{ h.address }} <span class="nowrap">{{ h.postcode }}</span></td>
         <td class="nowrap">{% if h.rating.startswith('Awaiting') %}<span class="pill running">new: awaiting inspection</span>{% else %}{{ h.rating }}{% endif %}
             <span class="muted small">{{ h.rating_date }}</span>{% if h.removed_at %} <span class="pill bad">left {{ h.removed_at[:10] }}</span>{% endif %}</td>
+        <td class="clip">{% if h.osm_website %}<a href="{{ h.osm_website }}" target="_blank" rel="noopener noreferrer">{{ h.osm_website|replace('https://', '')|replace('http://', '')|truncate(30) }}</a><br>{% endif %}
+            <span class="muted small">{{ h.osm_phone }} {{ h.osm_email }}</span></td>
         <td>{% if h.lead_id %}<a href="{{ url_for('restaurant', pk=h.lead_id) }}">{{ h.lead_name }}</a>
             {% elif not h.removed_at %}<form method="post" action="{{ url_for('hygiene_add', fhrs_id=h.fhrs_id) }}" class="inline">{{ csrf() }}<button class="small">Add as lead</button></form>{% endif %}</td>
       </tr>
-    {% else %}<tr><td colspan="5" class="muted">Nothing matches.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="6" class="muted">Nothing matches.</td></tr>{% endfor %}
     </tbody>
   </table>
   </div>
   {{ pager(page, pages, total) }}
+  <p class="muted small">Websites, phones and emails: map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> (ODbL).</p>
 {% endif %}
 {% endblock %}

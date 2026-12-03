@@ -29,7 +29,7 @@ from typing import Iterable, Iterator
 
 from outreach import text
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -49,7 +49,7 @@ BUSINESS_TYPES = ("unknown", "corporate", "sole_trader", "partnership")
 SOCIAL_STATUSES = ("", "recent", "quiet", "stale", "deleted", "closed", "age_gated")
 OUTCOMES = ("replied", "bounced", "unsubscribed")
 
-EMAIL_SOURCES = ("foodyas", "website", "facebook", "manual", "legacy")
+EMAIL_SOURCES = ("foodyas", "website", "facebook", "osm", "manual", "legacy")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -239,7 +239,29 @@ ALTER TABLE restaurants ADD COLUMN fhrs_match TEXT NOT NULL DEFAULT '';  -- name
 CREATE INDEX IF NOT EXISTS idx_restaurants_fhrs ON restaurants(fhrs_id);
 """
 
-MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3}
+# Version 4: OpenStreetMap places with contact details, matched to register entries.
+MIGRATION_V4 = """
+CREATE TABLE IF NOT EXISTS osm_places (
+    osm_ref         TEXT PRIMARY KEY,       -- n123 / w456 / r789
+    name            TEXT NOT NULL,
+    normalised_name TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT '',  -- amenity/tourism value
+    latitude        REAL NOT NULL,
+    longitude       REAL NOT NULL,
+    website         TEXT NOT NULL DEFAULT '',
+    phone           TEXT NOT NULL DEFAULT '',
+    email           TEXT NOT NULL DEFAULT '',
+    postcode        TEXT NOT NULL DEFAULT '',
+    street          TEXT NOT NULL DEFAULT '',
+    authority_code  TEXT NOT NULL DEFAULT '',
+    fetched_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_osm_authority ON osm_places(authority_code);
+ALTER TABLE hygiene ADD COLUMN osm_ref      TEXT;
+ALTER TABLE hygiene ADD COLUMN osm_distance REAL;
+"""
+
+MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4}
 
 # A lead's place in the pipeline, derived from the data (never stored, so it can't
 # drift): new → scored → email_found → drafted → approved → sent → followed_up,

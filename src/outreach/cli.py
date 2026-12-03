@@ -82,6 +82,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--link-only", action="store_true", help="don't download; just re-link leads to the register")
     s.add_argument("--no-qualify", action="store_true", help="don't re-score leads afterwards")
 
+    s = sub.add_parser("osm", help="match register businesses to OpenStreetMap for websites and phones")
+    s.add_argument("--authority", help="only councils whose name contains this")
+    s.add_argument("--refresh", action="store_true", help="fetch again even if fetched in the last 30 days")
+    s.add_argument("--add-leads", choices=["new", "all"],
+                   help="add register businesses that have a website as leads: new openings only, or all")
+    s.add_argument("--endpoint", action="append",
+                   help="Overpass API URL to use (repeatable; default overpass-api.de, then a mirror)")
+    s.add_argument("--no-qualify", action="store_true", help="don't re-score leads afterwards")
+
     # ── qualify / draft ───────────────────────────────────────────────────────
     sub.add_parser("qualify", help="clean emails, disqualify, score and flag every lead (re-run any time)")
 
@@ -210,6 +219,14 @@ def dispatch(args, settings, conn) -> int | None:
             hygiene.link(conn)
         else:
             hygiene.run(conn, authority=args.authority, refresh=args.refresh)
+        if not args.no_qualify:
+            qualify.run(conn, cfg)
+
+    elif cmd == "osm":
+        from outreach import qualify
+        from outreach.scrapers import osm
+        osm.run(conn, authority=args.authority, refresh=args.refresh, add=args.add_leads,
+                endpoints=tuple(args.endpoint) if args.endpoint else osm.ENDPOINTS)
         if not args.no_qualify:
             qualify.run(conn, cfg)
 
