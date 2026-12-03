@@ -164,3 +164,14 @@ def test_lead_page_email_change_repoints_unsent_drafts(client, conn, cfg):
     assert "Unsent drafts now go to the new address" in r.get_data(as_text=True)
     row = conn.execute("SELECT * FROM drafts WHERE id = ?", (did,)).fetchone()
     assert (row["email"], row["status"], row["error"]) == ("new@littlethai.co.uk", "draft", "")
+
+
+def test_clear_imported_sends_button(client, conn):
+    with db.transaction(conn):
+        conn.execute("INSERT INTO email_sends (email, status, attempts, updated_at) VALUES ('old@x.co.uk', 'sent', 1, '')")
+    page = client.get("/").get_data(as_text=True)
+    assert "Clear imported records" in page
+    r = client.post("/sends/clear-imported", data={"csrf": csrf(client)}, follow_redirects=True)
+    assert "Cleared 1 imported" in r.get_data(as_text=True)
+    assert conn.execute("SELECT COUNT(*) FROM email_sends").fetchone()[0] == 0
+    assert "Clear imported records" not in client.get("/").get_data(as_text=True)

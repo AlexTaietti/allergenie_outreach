@@ -200,6 +200,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         reasons = qualify.disqualification_summary(conn, 12)
         scored = conn.execute("SELECT COUNT(*) FROM restaurants WHERE final_score IS NOT NULL").fetchone()[0]
         return render_template("dashboard.html", stats=stats, states=states, tiers=tiers, sending=sending,
+                               send_records=db.send_record_counts(conn),
                                jobs=jobs, reasons=reasons, scored=scored, variants=drafts.variant_stats(conn))
 
     # ── Leads ─────────────────────────────────────────────────────────────────
@@ -469,6 +470,15 @@ def create_app(settings: Settings | None = None) -> Flask:
         if lead["disqualified"] and lead["manual_status"] != "include":
             notes.append(f"With this address the lead is disqualified: {lead['disqualified']}.")
         return notes
+
+    @app.post("/sends/clear-imported")
+    def clear_imported_sends():
+        conn = get_db()
+        with db.transaction(conn):
+            n = db.clear_legacy_sends(conn)
+        qualify.run(conn, cfg())
+        flash(f"Cleared {n} imported 'sent' records and re-scored. Emails sent from this app are untouched.", "ok")
+        return redirect(url_for("dashboard"))
 
     @app.get("/outreach")
     def outreach():

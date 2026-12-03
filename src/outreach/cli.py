@@ -103,6 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("address")
     s.add_argument("--draft", type=int, help="draft id (default: the newest draft)")
 
+    s = sub.add_parser("clear-imported-sends",
+                       help="forget the undated 'sent' records imported from the old scripts (keeps this app's sends)")
+    s.add_argument("--dry-run", action="store_true", help="show what would be cleared")
+
     s = sub.add_parser("inbox", help="read the mailbox for replies, bounces and opt-outs (IMAP, read-only)")
     s.add_argument("--days", type=_positive_int, default=30, help="how far back on the first run (default 30)")
 
@@ -192,6 +196,17 @@ def dispatch(args, settings, conn) -> int | None:
                 print(f"  {status:10s} {n}")
         else:
             verify.run(conn, limit=args.limit, retry_errors=args.retry_errors)
+
+    elif cmd == "clear-imported-sends":
+        counts = db.send_record_counts(conn)
+        log.info(f"Sent by this app: {counts['app']} addresses (kept). Imported from the old scripts: "
+                 f"{counts['imported']} 'sent' + {counts['imported_failed']} 'failed' (to clear).")
+        if not args.dry_run:
+            with db.transaction(conn):
+                n = db.clear_legacy_sends(conn)
+            log.info(f"Cleared {n} imported records. Re-scoring so 'already contacted' leads come back…")
+            from outreach import qualify
+            qualify.run(conn, cfg)
 
     elif cmd == "qualify":
         from outreach import qualify

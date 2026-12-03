@@ -9,9 +9,21 @@
   <a class="stat" href="{{ url_for('restaurants', stage='all', sort='id') }}"><b>{{ stats.listings|num }}</b><span>listings discovered</span><small>{{ stats.scraped|num }} scraped</small></a>
   {% for st in ['scored', 'email_found', 'drafted', 'approved', 'sent', 'followed_up', 'replied'] %}
     <a class="stat {{ 'accent' if st in ('drafted', 'approved') }} {{ 'good' if st == 'replied' }}" href="{{ url_for('restaurants', state=st) }}">
-      <b>{{ states.get(st, 0)|num }}</b><span>{{ state_labels[st]|lower }}</span></a>
+      <b>{{ states.get(st, 0)|num }}</b><span>{{ state_labels[st]|lower }}</span>
+      {% if st == 'sent' %}<small>{{ stats.sent_by_app|num }} from this app</small>{% endif %}</a>
   {% endfor %}
 </section>
+{% if send_records.imported or send_records.imported_failed %}
+  <div class="flash">
+    <b>{{ send_records.imported|num }}</b> addresses are marked “sent” by the old scripts' <code>email_status.json</code>
+    (imported, no dates), on top of <b>{{ send_records.app|num }}</b> sent from this app. Imported ones are never emailed
+    and their businesses count as already contacted.
+    <form method="post" action="{{ url_for('clear_imported_sends') }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+      <button class="small danger" data-confirm="Forget the {{ send_records.imported + send_records.imported_failed }} imported records? Emails sent from this app (and any address with a reply, bounce or opt-out) are kept, and the leads are re-scored.">Clear imported records</button>
+    </form>
+  </div>
+{% endif %}
 <p class="muted small">
   {% for st in ['bounced', 'unsubscribed', 'disqualified', 'new'] %}
     <a href="{{ url_for('restaurants', state=st) }}">{{ states.get(st, 0)|num }} {{ state_labels[st]|lower }}</a>{{ ' · ' if not loop.last }}

@@ -455,6 +455,38 @@ def clear_outcome(conn: sqlite3.Connection, email: str) -> None:
     conn.execute("UPDATE email_sends SET outcome = '', outcome_at = '' WHERE email = ?", (norm_email(email),))
 
 
+# ── Imported send records ─────────────────────────────────────────────────────
+# `import-legacy` copies the old scripts' email_status.json into email_sends with no
+# date (updated_at = ''). Sends made by this app always have a dated draft.
+
+META_LEGACY_SENDS_CLEARED = "legacy_sends_cleared"
+
+_LEGACY_SENDS_WHERE = (
+    "updated_at = '' AND outcome = '' "
+    "AND email NOT IN (SELECT email FROM drafts WHERE status = 'sent' AND email != '')")
+
+
+def send_record_counts(conn: sqlite3.Connection) -> dict:
+    """Addresses marked sent, split into sends by this app and undated imported records."""
+    q = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
+    return {
+        "app": q("SELECT COUNT(DISTINCT email) FROM drafts WHERE status = 'sent' AND kind != 'form' AND email != ''"),
+        "imported": q(f"SELECT COUNT(*) FROM email_sends WHERE status = 'sent' AND {_LEGACY_SENDS_WHERE}"),
+        "imported_failed": q(f"SELECT COUNT(*) FROM email_sends WHERE status = 'failed' AND {_LEGACY_SENDS_WHERE}"),
+    }
+
+
+def clear_legacy_sends(conn: sqlite3.Connection) -> int:
+    """Forget the undated "sent"/"failed" records imported from the old scripts.
+
+    Keeps every address this app sent to (it has a dated draft), and any imported
+    address with a reply, bounce or opt-out on record (real contact happened).
+    Also stops a later `import-legacy` from bringing them back."""
+    cur = conn.execute(f"DELETE FROM email_sends WHERE {_LEGACY_SENDS_WHERE}")
+    set_meta(conn, META_LEGACY_SENDS_CLEARED, now())
+    return cur.rowcount
+
+
 def record_verification(conn: sqlite3.Connection, email: str, status: str, detail: str) -> None:
     conn.execute(
         "INSERT INTO email_verifications (email, status, detail, checked_at) VALUES (?, ?, ?, ?) "
@@ -498,6 +530,7 @@ def pipeline_stats(conn: sqlite3.Connection) -> dict:
         "websites_crawled": q("SELECT COUNT(*) FROM website_attempts"),
         "fb_visited": q("SELECT COUNT(*) FROM fb_attempts"),
         "sent": q("SELECT COUNT(*) FROM email_sends WHERE status = 'sent'"),
+        "sent_by_app": q("SELECT COUNT(DISTINCT email) FROM drafts WHERE status = 'sent' AND kind != 'form' AND email != ''"),
         "failed": q("SELECT COUNT(*) FROM email_sends WHERE status = 'failed'"),
         "suppressed": q("SELECT COUNT(*) FROM suppressions"),
         "cities": q("SELECT COUNT(DISTINCT city) FROM restaurants WHERE detail_scraped_at IS NOT NULL"),

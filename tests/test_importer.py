@@ -110,3 +110,43 @@ def test_import_hand_built_columns_and_find_emails(conn, tmp_path):
         "info@crawler.co.uk", "chef@crawler.co.uk"]
     import_legacy(conn, d)  # idempotent
     assert conn.execute("SELECT COUNT(*) FROM drafts").fetchone()[0] == 1
+
+
+def test_clear_imported_sends_keeps_this_apps_sends(conn, tmp_path, cfg):
+    from tests.conftest import qualify_all
+    d = tmp_path / "legacy"
+    write_legacy(d, [
+        {"name": "Old Only", "restaurant_id": "111111111", "foodyas_url": url(111111111), "email": "old@only.co.uk",
+         "category": "Cafe"},
+        {"name": "Old Only Express", "restaurant_id": "121212121", "foodyas_url": url(121212121),
+         "email": "express@only.co.uk", "category": "Cafe"},
+        {"name": "Sent By App", "restaurant_id": "222222222", "foodyas_url": url(222222222), "email": "app@venue.co.uk",
+         "category": "Cafe"},
+        {"name": "Replied", "restaurant_id": "333333333", "foodyas_url": url(333333333), "email": "reply@venue2.co.uk",
+         "category": "Cafe"},
+    ])
+    (d / "email_status.json").write_text(json.dumps({
+        "old@only.co.uk": "sent", "app@venue.co.uk": "sent", "reply@venue2.co.uk": "sent", "gone@x.co.uk": "failed"}))
+    import_legacy(conn, d)
+    # This app then sends two emails (one to an address the old file also listed) and a reply comes in.
+    app_lead = conn.execute("SELECT id FROM restaurants WHERE name = 'Sent By App'").fetchone()[0]
+    with db.transaction(conn):
+        for email in ("app@venue.co.uk", "new@fresh.co.uk"):
+            conn.execute("INSERT INTO drafts (restaurant_id, kind, email, status, message_id, created_at, updated_at, "
+                         "sent_at) VALUES (?, 'initial', ?, 'sent', '<m>', '', '', '2026-12-01 10:00:00')", (app_lead, email))
+            db.record_send(conn, email, True)
+        db.record_outcome(conn, "reply@venue2.co.uk", "replied")
+    qualify_all(conn, cfg)
+    sibling = conn.execute("SELECT disqualified FROM restaurants WHERE name = 'Old Only Express'").fetchone()[0]
+    assert sibling.startswith("already contacted")          # blocked by the imported record
+
+    assert db.send_record_counts(conn) == {"app": 2, "imported": 1, "imported_failed": 1}
+    with db.transaction(conn):
+        assert db.clear_legacy_sends(conn) == 2
+    remaining = dict(conn.execute("SELECT email, status FROM email_sends"))
+    assert remaining == {"app@venue.co.uk": "sent", "new@fresh.co.uk": "sent", "reply@venue2.co.uk": "sent"}
+
+    qualify_all(conn, cfg)
+    assert conn.execute("SELECT disqualified FROM restaurants WHERE name = 'Old Only Express'").fetchone()[0] == ""
+    import_legacy(conn, d)                                  # re-importing doesn't bring them back
+    assert "old@only.co.uk" not in dict(conn.execute("SELECT email, status FROM email_sends"))

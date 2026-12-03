@@ -159,6 +159,9 @@ def import_legacy(conn: sqlite3.Connection, data_dir: Path, csv_path: Path | Non
             [(db.website_key(k), k, json.dumps(v), legacy_ts) for k, v in web_raw.items()])
 
         status = _load_json(data_dir / "email_status.json") or {}
+        if db.get_meta(conn, db.META_LEGACY_SENDS_CLEARED):
+            log.info("Skipping email_status.json: its imported 'sent' records were cleared on purpose.")
+            status = {}
         conn.executemany(
             "INSERT INTO email_sends (email, status, attempts, updated_at) VALUES (?, ?, 1, ?) "
             "ON CONFLICT(email) DO NOTHING",

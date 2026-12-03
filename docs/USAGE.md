@@ -228,6 +228,7 @@ Auto-replies and soft bounces are ignored. The first run looks back `--days`
 | Command | |
 |---------|-|
 | `outreach status` | Counts at every stage, drafts, today's sends, bounce rate |
+| `outreach clear-imported-sends [--dry-run]` | Forget the undated "sent"/"failed" records imported from the old scripts' `email_status.json`. Keeps every address this app sent to and any imported address with a reply, bounce or opt-out, re-scores, and stops `import-legacy` from re-importing them. Also a button on the dashboard |
 | `outreach import-legacy [--data-dir DIR] [--csv PATH] [--overwrite]` | One-off import of the old files (see the README) |
 | `outreach export csv [--out PATH] [--include-stubs]` | Leads with scores, reasons, flags and outcomes |
 | `outreach export emails [--out PATH] [--filter-email TEXT]` | Unique addresses, one per line |
