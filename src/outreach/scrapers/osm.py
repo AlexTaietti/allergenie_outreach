@@ -98,7 +98,9 @@ def fetch(query: str, session: requests.Session, endpoints=ENDPOINTS, retries: i
                 continue
             body = r.text
             if r.status_code != 200 or "runtime error" in body[:2000] or not body.lstrip().startswith("{"):
-                last = f"{url}: " + (re.sub(r"<[^>]+>|\s+", " ", body)[:160].strip() or f"HTTP {r.status_code}")
+                plain = re.sub(r"<[^>]+>|\s+", " ", body).strip()
+                error = plain.split("Error :", 1)[-1].strip() if "Error :" in plain else plain
+                last = f"{url}: " + (error[:160] or f"HTTP {r.status_code}")
                 continue
             data = r.json()
             remark = data.get("remark", "")

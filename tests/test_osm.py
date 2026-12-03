@@ -100,6 +100,13 @@ def test_fetch_retries_busy_servers_and_falls_back():
     waits = []
     data = osm.fetch("q", Session(), endpoints=("https://a/api", "https://b/api"), sleep=waits.append)
     assert data["elements"] and calls == ["https://a/api", "https://b/api", "https://a/api"] and waits == [30]
+
+    class Busy:
+        def post(self, url, **kw):
+            return Resp(200, "<p>The data is made available under ODbL.</p><p>Error : runtime error: "
+                             "The server is probably too busy to handle your request.</p>")
+    with pytest.raises(osm.OverpassBusy, match=r"^https://a/api: runtime error: The server is probably too busy"):
+        osm.fetch("q", Busy(), endpoints=("https://a/api",), retries=1, sleep=lambda s: None)
     with pytest.raises(osm.OverpassBusy):
         class Down:
             def post(self, url, **kw):
