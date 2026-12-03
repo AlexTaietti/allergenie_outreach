@@ -76,6 +76,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="use your installed Chrome + logged-in profile (KILLS running Chrome first; "
                         "risks that account being flagged)")
 
+    s = sub.add_parser("hygiene", help="import the Food Hygiene Rating register (FSA open data) and link it to leads")
+    s.add_argument("--authority", help="only councils whose name contains this, e.g. Leeds")
+    s.add_argument("--refresh", action="store_true", help="download every file even if unchanged")
+    s.add_argument("--link-only", action="store_true", help="don't download; just re-link leads to the register")
+    s.add_argument("--no-qualify", action="store_true", help="don't re-score leads afterwards")
+
     # ── qualify / draft ───────────────────────────────────────────────────────
     sub.add_parser("qualify", help="clean emails, disqualify, score and flag every lead (re-run any time)")
 
@@ -196,6 +202,16 @@ def dispatch(args, settings, conn) -> int | None:
                 print(f"  {status:10s} {n}")
         else:
             verify.run(conn, limit=args.limit, retry_errors=args.retry_errors)
+
+    elif cmd == "hygiene":
+        from outreach import qualify
+        from outreach.scrapers import hygiene
+        if args.link_only:
+            hygiene.link(conn)
+        else:
+            hygiene.run(conn, authority=args.authority, refresh=args.refresh)
+        if not args.no_qualify:
+            qualify.run(conn, cfg)
 
     elif cmd == "clear-imported-sends":
         counts = db.send_record_counts(conn)

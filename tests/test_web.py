@@ -175,3 +175,16 @@ def test_clear_imported_sends_button(client, conn):
     assert "Cleared 1 imported" in r.get_data(as_text=True)
     assert conn.execute("SELECT COUNT(*) FROM email_sends").fetchone()[0] == 0
     assert "Clear imported records" not in client.get("/").get_data(as_text=True)
+
+
+def test_hygiene_register_page_and_add_as_lead(client, conn):
+    from tests.test_hygiene import FILE
+    from outreach.scrapers import hygiene
+    assert "Import hygiene register" in client.get("/hygiene").get_data(as_text=True)   # empty: offers the import
+    hygiene.store(conn, "900", hygiene.parse_file(FILE))
+    page = client.get("/hygiene?show=new").get_data(as_text=True)
+    assert "New Noodle Bar" in page and "Add as lead" in page and "Ugly Dumpling" not in page.split("<tbody>")[1]
+    r = client.post("/hygiene/3/add", data={"csrf": csrf(client)})
+    pk = int(r.headers["Location"].rsplit("/", 1)[1])
+    lead_page = client.get(f"/restaurants/{pk}").get_data(as_text=True)
+    assert "newly registered: awaiting first inspection" in lead_page and "Foodyas</a>" not in lead_page

@@ -23,7 +23,7 @@ Stopping one is like pressing Ctrl+C: it saves its progress and exits, and the n
 </section>
 
 <div class="grid three">
-  {% for key in ['foodyas', 'websites', 'facebook', 'qualify', 'verify', 'draft', 'inbox'] %}
+  {% for key in ['foodyas', 'hygiene', 'websites', 'facebook', 'qualify', 'verify', 'draft', 'inbox'] %}
     <section class="card" id="{{ key }}">{{ job_form(kinds[key]) }}</section>
   {% endfor %}
   <section class="card"><h3>Send email</h3><p class="muted">Sending lives in the <a href="{{ url_for('review') }}">review queue</a>, next to the drafts you approve.</p></section>

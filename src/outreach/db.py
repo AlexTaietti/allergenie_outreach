@@ -29,7 +29,7 @@ from typing import Iterable, Iterator
 
 from outreach import text
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -202,7 +202,44 @@ CREATE INDEX IF NOT EXISTS idx_drafts_status     ON drafts(status);
 CREATE INDEX IF NOT EXISTS idx_drafts_email      ON drafts(email);
 """
 
-MIGRATIONS = {2: MIGRATION_V2}
+# Version 3: the Food Hygiene Rating register (FSA open data) and links to it.
+MIGRATION_V3 = """
+CREATE TABLE IF NOT EXISTS hygiene (
+    fhrs_id            INTEGER PRIMARY KEY,
+    name               TEXT NOT NULL,
+    normalised_name    TEXT NOT NULL DEFAULT '',
+    business_type      TEXT NOT NULL,
+    business_type_id   INTEGER NOT NULL,
+    address            TEXT NOT NULL DEFAULT '',
+    town               TEXT NOT NULL DEFAULT '',
+    postcode           TEXT NOT NULL DEFAULT '',
+    authority          TEXT NOT NULL DEFAULT '',
+    authority_code     TEXT NOT NULL DEFAULT '',
+    rating             TEXT NOT NULL DEFAULT '',   -- 0-5, Pass, Improvement Required, Awaiting Inspection, Exempt…
+    rating_date        TEXT NOT NULL DEFAULT '',
+    scheme             TEXT NOT NULL DEFAULT '',   -- FHRS | FHIS (Scotland)
+    new_rating_pending INTEGER NOT NULL DEFAULT 0,
+    latitude           REAL,
+    longitude          REAL,
+    first_seen         TEXT NOT NULL,
+    last_seen          TEXT NOT NULL,
+    removed_at         TEXT                        -- set when it leaves the register (closure signal)
+);
+CREATE INDEX IF NOT EXISTS idx_hygiene_norm      ON hygiene(normalised_name);
+CREATE INDEX IF NOT EXISTS idx_hygiene_authority ON hygiene(authority_code);
+
+CREATE TABLE IF NOT EXISTS hygiene_rejections (
+    restaurant_id INTEGER NOT NULL,
+    fhrs_id       INTEGER NOT NULL,
+    PRIMARY KEY (restaurant_id, fhrs_id)
+);
+
+ALTER TABLE restaurants ADD COLUMN fhrs_id    INTEGER;
+ALTER TABLE restaurants ADD COLUMN fhrs_match TEXT NOT NULL DEFAULT '';  -- name+town | name+street | added
+CREATE INDEX IF NOT EXISTS idx_restaurants_fhrs ON restaurants(fhrs_id);
+"""
+
+MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3}
 
 # A lead's place in the pipeline, derived from the data (never stored, so it can't
 # drift): new → scored → email_found → drafted → approved → sent → followed_up,

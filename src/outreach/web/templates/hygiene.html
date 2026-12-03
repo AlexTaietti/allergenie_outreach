@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, pager, job_form with context %}
+{% block title %}Hygiene register{% endblock %}
+{% block content %}
+<h1>Food hygiene register</h1>
+<p class="muted">The Food Standards Agency's register of food businesses, kept up to date by councils. It confirms
+  leads are still trading, spots new openings, and lists businesses Foodyas doesn't have. It has <b>no website, phone
+  or email</b>: add a business as a lead, then add its website or email.</p>
+
+{% if not stats.total %}
+  <section class="card">{{ job_form(kind, next=request.full_path) }}</section>
+{% else %}
+  <p class="muted small">{{ stats.total|num }} food businesses from {{ stats.councils }} councils ·
+    {{ linked|num }} leads linked · <a href="{{ url_for('hygiene', show='new') }}">{{ stats.new|num }} awaiting first inspection</a> ·
+    <a href="{{ url_for('hygiene', show='removed') }}">{{ stats.removed|num }} left the register</a> ·
+    <a href="{{ url_for('jobs') }}#hygiene">update</a></p>
+  <form class="filters" method="get">
+    <input type="search" name="q" value="{{ q }}" placeholder="Name, town or postcode">
+    <select name="authority"><option value="">Any council</option>
+      {% for a in authorities %}<option {{ 'selected' if a == authority }}>{{ a }}</option>{% endfor %}</select>
+    <select name="type"><option value="">Any type</option>
+      {% for t in types %}<option {{ 'selected' if t == btype }}>{{ t }}</option>{% endfor %}</select>
+    <select name="show">
+      {% for v, l in [('new', 'New openings, not a lead yet'), ('unlinked', 'Not a lead yet'), ('linked', 'Linked to a lead'), ('removed', 'Left the register'), ('all', 'All')] %}
+        <option value="{{ v }}" {{ 'selected' if show == v }}>{{ l }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="primary">Filter</button>
+  </form>
+  {{ pager(page, pages, total) }}
+  <div class="table-wrap">
+  <table class="data">
+    <thead><tr><th>Business</th><th>Type</th><th>Address</th><th>Rating</th><th>Lead</th></tr></thead>
+    <tbody>
+    {% for h in rows %}
+      <tr>
+        <td><a href="{{ hygiene_url(h.fhrs_id) }}" target="_blank" rel="noopener noreferrer">{{ h.name }}</a>
+            <span class="muted small">{{ h.authority }}</span></td>
+        <td class="muted">{{ h.business_type }}</td>
+        <td>{{ h.address }} <span class="nowrap">{{ h.postcode }}</span></td>
+        <td class="nowrap">{% if h.rating.startswith('Awaiting') %}<span class="pill running">new: awaiting inspection</span>{% else %}{{ h.rating }}{% endif %}
+            <span class="muted small">{{ h.rating_date }}</span>{% if h.removed_at %} <span class="pill bad">left {{ h.removed_at[:10] }}</span>{% endif %}</td>
+        <td>{% if h.lead_id %}<a href="{{ url_for('restaurant', pk=h.lead_id) }}">{{ h.lead_name }}</a>
+            {% elif not h.removed_at %}<form method="post" action="{{ url_for('hygiene_add', fhrs_id=h.fhrs_id) }}" class="inline">{{ csrf() }}<button class="small">Add as lead</button></form>{% endif %}</td>
+      </tr>
+    {% else %}<tr><td colspan="5" class="muted">Nothing matches.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {{ pager(page, pages, total) }}
+{% endif %}
+{% endblock %}

@@ -12,7 +12,8 @@
     <a class="brand" href="{{ url_for('dashboard') }}">Allergenie <span>outreach</span></a>
     <nav>
       {% set nav = [('dashboard', 'Dashboard', 'dashboard'), ('restaurants', 'Leads', 'restaurant'),
-                    ('review', 'Review', 'review'), ('emails', 'Emails', 'email'), ('jobs', 'Jobs', 'job')] %}
+                    ('review', 'Review', 'review'), ('emails', 'Emails', 'email'), ('hygiene', 'Register', 'hygiene'),
+                    ('jobs', 'Jobs', 'job')] %}
       {% for endpoint, label, prefix in nav %}
         <a href="{{ url_for(endpoint) }}" class="{{ 'active' if request.endpoint and request.endpoint.startswith(prefix) }}">
           {{ label }}{% if endpoint == 'jobs' and running_jobs %} <span class="pill running">{{ running_jobs }}</span>{% endif %}{% if endpoint == 'review' and to_review %} <span class="pill warn">{{ to_review }}</span>{% endif %}

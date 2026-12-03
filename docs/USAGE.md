@@ -83,6 +83,39 @@ run (exit code 2). Respect Facebook's terms.
 | `--retry-failed` | off | Re-visit pages that had no email |
 | `--use-chrome` | off | Use your installed Chrome with your logged-in profile. **Kills running Chrome first**, and risks that account being flagged. |
 
+### `outreach hygiene`
+
+Imports the **Food Hygiene Rating register** (Food Standards Agency open data: free,
+no registration, one file per council, republished daily) and links it to leads.
+Only food-service premises are kept (restaurants/cafés, takeaways, pubs/bars,
+hotels, mobile caterers, other caterers), and a council's file is only downloaded
+again when it has been republished.
+
+The register has **no website, phone or email** for a business. Its contact fields
+belong to the council and are never used.
+
+What it adds:
+- **Links to leads:** same name, and a shared house number or street name (postcode
+  districts must agree). A lead with no address only needs the name to be unique in
+  its town. **Not this business** on the lead page undoes a wrong match for good.
+- **New openings:** "Awaiting Inspection" (registered, not yet inspected) scores +1
+  and shows on the lead.
+- **Closures:** a linked business that leaves the register is flagged "may have
+  closed" (not excluded automatically).
+- **Business type:** fills a blank Foodyas category; mobile caterers count as street food.
+- **The Register page:** food businesses Foodyas doesn't list, with new openings
+  first. **Add as lead** creates a lead you can add a website or email to.
+
+| Flag | Description |
+|------|-------------|
+| `--authority NAME` | Only councils whose name contains NAME, e.g. `Leeds` |
+| `--refresh` | Download every file, even if unchanged |
+| `--link-only` | Don't download; just re-link leads |
+| `--no-qualify` | Don't re-score afterwards (it does by default) |
+
+The whole UK (363 councils, about 600,000 businesses, of which roughly half are food
+service) takes a while the first time; later runs only fetch changed files.
+
 ### `outreach verify`
 
 MX lookup plus SMTP `RCPT TO` check for every unverified address. Sends nothing.
