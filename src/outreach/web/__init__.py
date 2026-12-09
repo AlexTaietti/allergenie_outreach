@@ -438,6 +438,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                     changes = replacements.replace_address(conn, r["email"], "bounced")
             else:
                 abort(400)
+        qualify.rescore(conn, cfg(), list({pk, *(c["restaurant_id"] for c in changes)}))
         mine = next((c for c in changes if c["restaurant_id"] == pk), None)
         flash("Outcome cleared." if outcome == "clear" else f"Marked {outcome}."
               + (" The address is suppressed." if outcome in ("unsubscribed", "bounced") else "")
@@ -517,6 +518,11 @@ def create_app(settings: Settings | None = None) -> Flask:
                 flash(note, "error")
             flash(f"Address changed to {new_email}.", "ok")
             row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if action == "rewrite":
+            with db.transaction(conn):
+                problem = drafts.rewrite(conn, draft_id, c)
+            flash(problem or "Rewritten from the lead's current details.", "error" if problem else "ok")
+            return redirect(back(url_for("review")) + f"#d{draft_id}")
         with db.transaction(conn):
             if editable and "body" in request.form:
                 drafts.update_draft(conn, draft_id, request.form.get("subject", row["subject"]),

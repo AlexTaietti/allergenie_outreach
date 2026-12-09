@@ -73,6 +73,9 @@
                 <button name="action" value="approve" class="primary" {{ 'disabled title="Fix the ✗ problems first (save to re-check)"'|safe if blocking }}>Approve</button>
               {% endif %}
               <button name="action" value="save">Save</button>
+              {% if d.kind in ('initial', 'form') %}<button name="action" value="rewrite" class="small" formnovalidate
+                  title="After editing the lead (name, contact name, address, type): write this email again from its current details"
+                  data-confirm="Write this email again from the lead's current details? Your edits to it are lost.">Rewrite</button>{% endif %}
               {% if d.status != 'rejected' %}<button name="action" value="reject" class="danger">Reject</button>{% endif %}
               {% if briefs.get(d.id) %}
                 <button type="button" class="small" data-copy="brief-{{ d.id }}" title="Paste into a Claude chat, then paste the improved email back here">Copy brief for Claude</button>

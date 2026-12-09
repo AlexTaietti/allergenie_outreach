@@ -327,15 +327,19 @@ MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5
 STATE_SQL = """CASE
   WHEN (SELECT outcome FROM email_sends WHERE email = r.email AND r.email != '' AND outcome != '') IS NOT NULL
        THEN (SELECT outcome FROM email_sends WHERE email = r.email)
-  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.kind = 'followup' AND d.status = 'sent')
+  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.kind = 'followup' AND d.status = 'sent'
+               AND d.email NOT IN (SELECT email FROM email_sends WHERE outcome = 'bounced'))
        THEN 'followed_up'
-  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'sent')
+  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'sent'
+               AND d.email NOT IN (SELECT email FROM email_sends WHERE outcome = 'bounced'))
        OR (r.email != '' AND r.email IN (SELECT email FROM email_sends WHERE status = 'sent' AND attempts > 0))
        THEN 'sent'
   WHEN r.manual_status = 'exclude' OR (r.disqualified != '' AND r.manual_status != 'include')
        THEN 'disqualified'
   WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'approved') THEN 'approved'
   WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'draft') THEN 'drafted'
+  -- An earlier send bounced and the lead moved to another address that isn't drafted yet.
+  WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'sent') THEN 'bounced'
   WHEN r.final_score IS NOT NULL AND r.email != '' THEN 'email_found'
   WHEN r.final_score IS NOT NULL THEN 'scored'
   ELSE 'new' END"""

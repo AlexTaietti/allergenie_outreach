@@ -253,9 +253,7 @@ def compose(lead: dict, cfg: AppConfig, *, findings: dict | None = None, sites: 
         middle = [HOW_IT_WORKS_VERSIONS[version], COMPLIANCE_VERSIONS[version],
                   *([" ".join(lines)] if lines else [])]
     body = "\n\n".join([hello, opening, *middle, *ending, OPT_OUT, _signature(cfg)])
-    flags = []
-    if odd:
-        flags.append("greeting name reads oddly — check it")
+    flags = [ODD_GREETING] if odd else []
     return Draft(subject=subject, body=body, variant=variant_name(length, version, link, close, subject_line),
                  flags=flags)
 
@@ -281,7 +279,7 @@ def compose_form(lead: dict, cfg: AppConfig, *, findings: dict | None = None, si
             HOW_IT_WORKS_VERSIONS[version], COMPLIANCE_VERSIONS[version], close, _signature(cfg)])
         if len(body) <= FORM_MAX_CHARS:
             break
-    flags = ["greeting name reads oddly — check it"] if odd else []
+    flags = [ODD_GREETING] if odd else []
     if len(body) > FORM_MAX_CHARS:
         flags.append(f"{len(body)} characters — trim for the form")
     return Draft(subject="", body=body, variant=f"form-{version}", flags=flags)
@@ -363,11 +361,86 @@ def _context(conn: sqlite3.Connection, lead: dict) -> tuple[dict, int]:
     return findings, sites
 
 
+ODD_GREETING = "greeting name reads oddly — check it"
+WEBSITE_UNCHECKED = ("website not checked yet (competitor, closed, buffet and allergen-data checks): "
+                     "run Scrape websites with “also leads that have an email”")
+ACTIVITY_UNCHECKED = "Facebook activity not checked: is it still trading? Run Scrape Facebook with “activity”"
+
+
+def unchecked(conn: sqlite3.Connection, lead: dict) -> list[str]:
+    """Checks this lead skipped: a lead that arrived with an email never had its website
+    crawled, and Facebook activity is only read on request."""
+    flags = []
+    site = text.clean_website(lead.get("website") or "")
+    if site and not conn.execute("SELECT 1 FROM website_attempts WHERE url_key = ?",
+                                 (db.website_key(site),)).fetchone():
+        flags.append(WEBSITE_UNCHECKED)
+    fb = lead.get("restaurant_id") or ""
+    if fb and not (lead.get("last_post") or lead.get("social_status")) and not conn.execute(
+            "SELECT 1 FROM fb_activity WHERE fb_id = ?", (fb,)).fetchone():
+        flags.append(ACTIVITY_UNCHECKED)
+    return flags
+
+
+def draft_flags(conn: sqlite3.Connection, lead: dict, subject: str, body: str, cfg: AppConfig, kind: str,
+                extra: list[str] = ()) -> list[str]:
+    """A draft's review flags: the lead's current flags, checks it skipped, the
+    composer's own (`extra`) and lint results."""
+    errors, warnings = lint(subject, body, cfg, kind)
+    skipped = unchecked(conn, lead) if kind != "followup" else []
+    return list(dict.fromkeys(json.loads(lead.get("flags") or "[]") + list(extra) + skipped + warnings
+                              + [f"✗ {e}" for e in errors]))
+
+
+def refresh_flags(conn: sqlite3.Connection, cfg: AppConfig, lead_ids: list[int] | None = None) -> int:
+    """Re-derive unsent drafts' flags after the lead changed (re-scored, new address,
+    crawled), so the review queue never shows a stale picture. Returns drafts changed."""
+    sql = "SELECT * FROM drafts WHERE status IN ('draft', 'approved', 'blocked', 'failed')"
+    params: list = []
+    if lead_ids:
+        sql += f" AND restaurant_id IN ({','.join('?' * len(lead_ids))})"
+        params = list(lead_ids)
+    changed = 0
+    leads: dict[int, dict] = {}
+    for d in conn.execute(sql, params).fetchall():
+        lead = leads.get(d["restaurant_id"])
+        if lead is None:
+            row = db.get_restaurant(conn, d["restaurant_id"])
+            if not row:
+                continue
+            lead = leads[d["restaurant_id"]] = dict(row)
+        old = json.loads(d["flags"] or "[]")
+        keep = [f for f in old if f == ODD_GREETING]
+        new = draft_flags(conn, lead, d["subject"], d["body"], cfg, d["kind"], keep)
+        if new != old:
+            conn.execute("UPDATE drafts SET flags = ? WHERE id = ?", (json.dumps(new), d["id"]))
+            changed += 1
+    return changed
+
+
+def rewrite(conn: sqlite3.Connection, draft_id: int, cfg: AppConfig) -> str:
+    """Write an unsent first email or contact-form message again from the lead's current
+    details (name, contact name, address, segment, website findings). Hand edits are
+    lost. It goes back to 'draft'. Returns a problem, or ''."""
+    row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    if not row or row["status"] == "sent" or row["kind"] not in ("initial", "form"):
+        return "only unsent first emails and contact-form messages can be rewritten"
+    lead = dict(db.get_restaurant(conn, row["restaurant_id"]))
+    findings, sites = _context(conn, lead)
+    if row["kind"] == "form":
+        draft, email = compose_form(lead, cfg, findings=findings, sites=sites), row["email"]
+    else:
+        draft, email = compose(lead, cfg, findings=findings, sites=sites), lead.get("email", "")
+    flags = draft_flags(conn, lead, draft.subject, draft.body, cfg, row["kind"], draft.flags)
+    conn.execute("UPDATE drafts SET email = ?, variant = ?, subject = ?, body = ?, flags = ?, status = 'draft', "
+                 "error = '', updated_at = ? WHERE id = ?",
+                 (email, draft.variant, draft.subject, draft.body, json.dumps(flags), db.now(), draft_id))
+    return ""
+
+
 def save(conn: sqlite3.Connection, lead: dict, draft: Draft, cfg: AppConfig, *, kind: str = "initial",
          parent_id: int | None = None, email: str | None = None) -> int:
-    errors, warnings = lint(draft.subject, draft.body, cfg, kind)
-    flags = list(dict.fromkeys(json.loads(lead.get("flags") or "[]") + draft.flags + warnings
-                               + [f"✗ {e}" for e in errors]))
+    flags = draft_flags(conn, lead, draft.subject, draft.body, cfg, kind, draft.flags)
     ts = db.now()
     cur = conn.execute(
         "INSERT INTO drafts (restaurant_id, kind, parent_id, email, variant, subject, body, flags, status, "
@@ -477,9 +550,8 @@ def run_followups(conn: sqlite3.Connection, cfg: AppConfig) -> int:
 
 def update_draft(conn: sqlite3.Connection, draft_id: int, subject: str, body: str, cfg: AppConfig) -> None:
     row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
-    errors, warnings = lint(subject, body, cfg, row["kind"])
-    lead = db.get_restaurant(conn, row["restaurant_id"])
-    flags = list(dict.fromkeys(json.loads(lead["flags"] or "[]") + warnings + [f"✗ {e}" for e in errors]))
+    lead = dict(db.get_restaurant(conn, row["restaurant_id"]))
+    flags = draft_flags(conn, lead, subject, body, cfg, row["kind"])
     conn.execute("UPDATE drafts SET subject = ?, body = ?, flags = ?, updated_at = ? WHERE id = ?",
                  (subject.strip(), body.replace("\r\n", "\n").strip(), json.dumps(flags), db.now(), draft_id))
 

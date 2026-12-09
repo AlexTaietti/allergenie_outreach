@@ -485,9 +485,15 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             names_per_email[r["email"]].add(r["normalised_name"])
 
     # 4. Already contacted: by address, by non-free domain, by normalised name.
-    sent_emails = {e for (e,) in conn.execute(db.CONTACTED_EMAILS_SQL)}
-    sent_emails |= {e for (e,) in conn.execute("SELECT email FROM drafts WHERE status = 'sent' AND email != ''")}
-    contacted_ids = {i for (i,) in conn.execute("SELECT DISTINCT restaurant_id FROM drafts WHERE status = 'sent'")}
+    # A send that bounced reached nobody: it doesn't make the business "contacted" (its
+    # lead, now on another address, and its sister sites stay leads).
+    bounced = "SELECT email FROM email_sends WHERE outcome = 'bounced'"
+    sent_emails = {e for (e,) in conn.execute(f"SELECT email FROM ({db.CONTACTED_EMAILS_SQL}) "
+                                              f"WHERE email NOT IN ({bounced})")}
+    sent_emails |= {e for (e,) in conn.execute("SELECT email FROM drafts WHERE status = 'sent' AND email != '' "
+                                               f"AND email NOT IN ({bounced})")}
+    contacted_ids = {i for (i,) in conn.execute("SELECT DISTINCT restaurant_id FROM drafts WHERE status = 'sent' "
+                                                f"AND email NOT IN ({bounced})")}
     sent_domains = {text.email_domain(e) for e in sent_emails if e and not text.is_free_email(e)}
     contacted_names = {r["normalised_name"] for r in rows
                        if r["normalised_name"] and (r["email"] in sent_emails or r["contacted"].strip()
@@ -554,6 +560,9 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             if rid in target_ids:
                 db.retarget_drafts(conn, rid, "", unapprove_note=f"{why}. Add the right address before approving.")
     counts["emails_cleared"] = cleared
+    from outreach import drafts   # drafts imports from this module
+    with db.transaction(conn):
+        counts["draft_flags_updated"] = drafts.refresh_flags(conn, cfg, list(target_ids) if ids else None)
     if ids:
         return dict(counts)
     log.info(f"  Qualified: {counts['qualified']:,}   Disqualified: {counts['disqualified']:,}   "

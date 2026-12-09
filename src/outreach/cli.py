@@ -149,13 +149,35 @@ def main(argv: list[str] | None = None) -> int:
     settings = get_settings(args.db)
     setup_logging(settings, _log_name(args), verbose=args.verbose)
     conn = db.connect(settings.db_path)
+    before = conn.total_changes
     try:
-        return dispatch(args, settings, conn) or 0
+        try:
+            code = dispatch(args, settings, conn) or 0
+        except SystemExit:          # e.g. Facebook rate limiting: what was saved still counts
+            rescore_if_changed(args, settings, conn, before)
+            raise
+        rescore_if_changed(args, settings, conn, before)
+        return code
     except KeyboardInterrupt:
         log.warning("Interrupted.")
         return 130
     finally:
         conn.close()
+
+
+# Commands that change addresses, findings, post dates or contact history: scores and
+# review flags are re-derived afterwards when they changed anything.
+RESCORE_AFTER = ("scrape", "verify", "replace-dead-emails", "inbox")
+
+
+def rescore_if_changed(args, settings, conn, changes_before: int) -> None:
+    if args.command not in RESCORE_AFTER or getattr(args, "dry_run", False) or getattr(args, "demo", None):
+        return
+    if conn.total_changes == changes_before:
+        return
+    from outreach import appconfig, qualify
+    log.info("Re-scoring leads so scores, states and review flags match what changed…")
+    qualify.run(conn, appconfig.load(settings.app_config_path))
 
 
 def dispatch(args, settings, conn) -> int | None:
@@ -195,7 +217,6 @@ def dispatch(args, settings, conn) -> int | None:
             if args.activity:
                 facebook.run_activity(conn, delay=args.delay, limit=args.limit, city=args.city,
                                       use_chrome=args.use_chrome)
-                log.info("Run `outreach qualify` to apply the post dates to the scores.")
             else:
                 facebook.run(conn, delay=args.delay, limit=args.limit, city=args.city,
                              retry_failed=args.retry_failed, use_chrome=args.use_chrome)

@@ -8,9 +8,11 @@ Global options (before the command): `--db PATH` (default `data/outreach.db`, or
 `$OUTREACH_DB`), `-v` / `--verbose`.
 
 Typical order: `scrape foodyas` → `qualify` → `scrape websites` → `scrape facebook` →
-`qualify` → `draft` → review in the web UI → `send` → `inbox`. Re-run `qualify`
-after any scrape or import. The website and Facebook scrapers visit the
-best-scoring qualifying leads first, so run `qualify` before them.
+`qualify` → `draft` → review in the web UI → `send` → `inbox`. `scrape`, `verify`,
+`replace-dead-emails` and `inbox` re-score the leads themselves when they changed
+anything (about 15 seconds on a full database), and so do the outcome buttons on a
+lead's page; run `qualify` yourself after an import or a config change. The
+website and Facebook scrapers visit the best-scoring qualifying leads first.
 
 ---
 
@@ -90,8 +92,8 @@ run (exit code 2). Respect Facebook's terms.
 **Activity check (`--activity`).** Opens the main page of each tier A/B lead that has
 an email, hasn't been contacted and has no post date yet (best first, one visit per
 page) and records the newest post date it can see. It counts towards the same ~40
-page loads. Run `qualify` afterwards: a post within 3 months scores +2, 3–12 months
-0, older −2. Only a timestamp shown on its own counts ("3d", "Yesterday at 18:05",
+page loads. The leads are re-scored at the end: a post within 3 months scores +2,
+3–12 months 0, older −2. Only a timestamp shown on its own counts ("3d", "Yesterday at 18:05",
 "5 March"), never a date mentioned in text, and future dates (events) are ignored.
 Logged out, Facebook sometimes hides post dates; the result is then "no date" rather
 than a guess. Pages are checked once; an older date never replaces a newer one. Web:
@@ -226,6 +228,19 @@ lead's Details. Either way it's saved on the lead as a manual address (qualify n
 overwrites it), the lead is re-scored, unsent first-email drafts switch to it (a draft
 blocked over the old address goes back to review), and you're warned if the new
 address is suppressed, already emailed, junk-looking or used by another business.
+
+**Changed the lead after drafting?** (name, contact name, type, address) Press
+**Rewrite** on the draft: it's written again from the lead's current details and goes
+back to drafts. Your edits to it are lost. A draft's flags are re-derived every time
+the lead is re-scored, so they never describe an old address. Two flags say a check
+was skipped: **website not checked yet** (a lead that arrived with an email never had
+its website crawled, so the competitor, closed, buffet and allergen-data checks didn't
+run: `scrape websites --all`) and **Facebook activity not checked** (`scrape facebook
+--activity`).
+
+A send that bounced isn't contact: once the lead moves to another address it shows
+**bounced** until it's drafted again, and the business's other sites aren't treated as
+already contacted.
 
 The linter blocks approval on a price, "free"/"trial", more than one link, HTML
 or images, "keeps you compliant"/"required by law", or unfilled placeholders. It
