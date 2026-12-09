@@ -267,6 +267,29 @@ records the outcome without counting it as a send (a reply still counts as conta
 with that business; a bounce doesn't). The first run looks back `--days`
 (default 30); after that it reads only new messages.
 
+The words of each reply and opt-out (without the quoted email) are kept for the
+**Replies** page.
+
+### Replies page (web UI)
+
+Everything after a reply, so it turns into a customer instead of getting lost:
+
+- **Waiting for an answer**: every reply you haven't answered yet, oldest first, with
+  the text. The nav shows how many are waiting. **Copy brief for Claude** copies
+  the reply, the business's details and the product facts (price, plan limits,
+  freeze, demo link) for drafting your answer in a chat. Send the answer from your
+  mailbox, then mark it answered.
+- **Stage** per lead: Interested → Call/demo booked → Setting up → Customer, or Not
+  now / Not interested, with a date and a note for the next step. Setting a stage
+  marks the lead's replies as answered. Overdue next steps are highlighted. The same
+  form is on each lead's page.
+- **Paragraphs to paste**: price, demo, setup, several sites, off-season freeze, book a
+  call, not now. Price only ever appears here, never in cold emails. Replace or add
+  your own under `[replies]` in `config/outreach.toml`.
+- The dashboard's version table also counts **Interested** (any stage from
+  Interested to Customer) and **Customers** per email version, so versions are
+  compared by results, not just replies.
+
 ---
 
 ## Other commands

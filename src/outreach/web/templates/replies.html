@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf, deal_form with context %}
+{% block title %}Replies{% endblock %}
+{% block content %}
+<h1>Replies</h1>
+<p class="muted">Replies arrive here when <b>Check inbox</b> runs. Answer quickly: a fast answer is the best way to turn
+  a reply into a customer. Use <b>Copy brief for Claude</b> to draft the answer in a chat, then send it from your mailbox.
+  Setting a stage marks the reply as answered.</p>
+
+<p>{% for key, label in deal_stages.items() %}<span class="stat-inline"><b>{{ counts.get(key, 0) }}</b> {{ label|lower }}</span>{% endfor %}</p>
+
+<div class="review-layout">
+  <div>
+    <h2>Waiting for an answer {% if waiting %}<span class="pill warn">{{ waiting|length }}</span>{% endif %}</h2>
+    {% for w in waiting %}
+      <article class="card">
+        <header>
+          {% if w.restaurant_id %}<a href="{{ url_for('restaurant', pk=w.restaurant_id) }}"><b>{{ w.name }}</b></a> <span class="muted">{{ w.city }}</span>
+          {% else %}<b>{{ w.email }}</b>{% endif %}
+          <span class="muted small">· {{ w.email }} · {{ w.received_at|when }}</span>
+        </header>
+        <p><b>{{ w.subject }}</b></p>
+        <pre class="email">{{ w.body or '(no text: open it in your mailbox)' }}</pre>
+        <div class="actions">
+          {% if w.restaurant_id %}
+            <button type="button" class="small" data-copy="reply-brief-{{ w.id }}" title="Paste into a Claude chat to draft your answer">Copy brief for Claude</button>
+            <textarea id="reply-brief-{{ w.id }}" class="hidden" readonly>{{ briefs[w.restaurant_id] }}</textarea>
+          {% endif %}
+          <form method="post" action="{{ url_for('reply_answered', reply_id=w.id) }}" class="inline">
+            {{ csrf() }}<input type="hidden" name="next" value="{{ request.full_path }}">
+            <button class="small">Answered, no stage</button>
+          </form>
+        </div>
+        {% if w.restaurant_id %}{{ deal_form(w.restaurant_id, w.deal_stage, w.next_action_at, w.next_action, request.full_path) }}{% endif %}
+      </article>
+    {% else %}
+      <p class="muted">Nothing waiting.</p>
+    {% endfor %}
+
+    <h2>In progress</h2>
+    {% if deals %}
+      <div class="table-wrap"><table class="compact">
+        <thead><tr><th>Business</th><th>Stage</th><th>Next step</th><th>Last reply</th></tr></thead>
+        <tbody>
+        {% for d in deals %}
+          <tr><td><a href="{{ url_for('restaurant', pk=d.id) }}">{{ d.name }}</a> <span class="muted small">{{ d.city }}</span></td>
+              <td><span class="pill {{ 'good' if d.deal_stage == 'customer' else 'bad' if d.deal_stage == 'lost' }}">{{ deal_stages[d.deal_stage] }}</span></td>
+              <td>{% if d.next_action_at %}<span class="{{ 'warn-text' if d.next_action_at <= today }}">{{ d.next_action_at }}</span>{% endif %} {{ d.next_action }}</td>
+              <td class="muted small">{{ d.last_reply|when if d.last_reply }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    {% else %}<p class="muted">No conversations with a stage yet.</p>{% endif %}
+
+    {% if unstaged %}
+      <h2>Answered, no stage yet</h2>
+      <ul class="plain">{% for u in unstaged %}
+        <li><a href="{{ url_for('restaurant', pk=u.id) }}">{{ u.name }}</a> <span class="muted small">{{ u.city }} · {{ u.last_reply|when }}</span></li>
+      {% endfor %}</ul>
+    {% endif %}
+  </div>
+
+  <aside>
+    <section class="card">
+      <h2>Paragraphs to paste</h2>
+      <p class="muted small">Price only ever goes in replies. Change these under <code>[replies]</code> in <code>config/outreach.toml</code>.</p>
+      {% for title, text in snippets %}
+        <p><b>{{ title }}</b> <button type="button" class="small" data-copy="snippet-{{ loop.index }}">Copy</button></p>
+        <p class="small">{{ text }}</p>
+        <textarea id="snippet-{{ loop.index }}" class="hidden" readonly>{{ text }}</textarea>
+      {% endfor %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

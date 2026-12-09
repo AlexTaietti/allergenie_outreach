@@ -16,9 +16,9 @@ import imaplib
 import logging
 import re
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import Message
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 
 from outreach import db, replacements
 from outreach.mailer.config import SmtpConfig
@@ -104,6 +104,19 @@ def classify(msg: Message, message_ids: dict[str, str], contacted: set[str]) -> 
     return "replied", address
 
 
+def _received_at(msg: Message) -> str:
+    """The message's Date header as UTC 'YYYY-MM-DD HH:MM:SS' ('' if missing or unreadable)."""
+    try:
+        sent = parsedate_to_datetime(msg.get("Date", ""))
+    except (TypeError, ValueError):
+        return ""
+    if sent is None:
+        return ""
+    if sent.tzinfo is None:
+        sent = sent.replace(tzinfo=timezone.utc)
+    return sent.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def process(conn: sqlite3.Connection, messages: list[Message]) -> dict:
     message_ids = {mid: e for mid, e in conn.execute(
         "SELECT message_id, email FROM drafts WHERE message_id != ''")}
@@ -115,6 +128,10 @@ def process(conn: sqlite3.Connection, messages: list[Message]) -> dict:
             kind, address = classify(msg, message_ids, contacted)
             if kind == "bounced" and address not in ours:
                 kind = "bounce_other"   # a bounce for mail this app never sent: not our business
+            if kind in ("replied", "unsubscribed") and address:
+                # Their own words, so the reply can be answered from the Replies page.
+                db.record_reply(conn, address, kind, msg.get("Subject", ""), new_text(_text_part(msg)),
+                                msg.get("Message-ID", "").strip(), _received_at(msg))
             if kind in ("replied", "unsubscribed", "bounced") and address:
                 current = conn.execute("SELECT outcome FROM email_sends WHERE email = ?", (address,)).fetchone()
                 # An opt-out or bounce always wins over an earlier "replied".

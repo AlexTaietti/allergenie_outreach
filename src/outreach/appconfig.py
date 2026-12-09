@@ -67,6 +67,7 @@ class AppConfig:
     qualify: Qualify = field(default_factory=Qualify)
     drafts: Drafts = field(default_factory=Drafts)
     tiers: dict = field(default_factory=lambda: {"A": 9, "B": 6})
+    replies: dict = field(default_factory=dict)   # snippet title → text (overrides the built-in ones)
 
     def tier(self, score: int | None) -> str:
         if score is None:
@@ -95,6 +96,7 @@ def parse(data: dict) -> AppConfig:
         qualify=_section(Qualify, data.get("qualify", {})),
         drafts=_section(Drafts, data.get("drafts", {})),
         tiers=data.get("tiers", {"A": 9, "B": 6}),
+        replies={str(k): str(v) for k, v in data.get("replies", {}).items()},
     )
 
 

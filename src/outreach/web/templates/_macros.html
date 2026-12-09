@@ -54,3 +54,17 @@
     <button type="submit" class="primary">{{ 'Start' if not compact else kind.title }}</button>
   </form>
 {% endmacro %}
+
+{% macro deal_form(lead_id, stage, next_at, next_action, next, answered=False) %}
+  <form method="post" action="{{ url_for('restaurant_deal', pk=lead_id) }}" class="deal-form">
+    {{ csrf() }}<input type="hidden" name="next" value="{{ next }}">
+    <select name="deal_stage" title="Where the conversation is">
+      <option value="">— stage —</option>
+      {% for key, label in deal_stages.items() %}<option value="{{ key }}" {{ 'selected' if stage == key }}>{{ label }}</option>{% endfor %}
+    </select>
+    <input type="date" name="next_action_at" value="{{ next_at }}" title="Next step on">
+    <input name="next_action" value="{{ next_action }}" placeholder="Next step (e.g. call Tue 3pm)" maxlength="300">
+    {% if answered %}<label class="small"><input type="checkbox" name="answered" value="1" checked> I've answered</label>{% endif %}
+    <button class="small primary">Save</button>
+  </form>
+{% endmacro %}

@@ -533,21 +533,25 @@ Subject: {draft.get('subject', '')}
 # ── Variant results ───────────────────────────────────────────────────────────
 
 def variant_stats(conn: sqlite3.Connection) -> dict[str, list[dict]]:
-    """Reply/opt-out/bounce counts for first emails, by length and by exact variant.
+    """Reply/opt-out/bounce counts for first emails, by length and by exact variant, plus
+    what the replies became (interested or further, customer: the lead's deal stage).
 
     Old drafts (before variants) show as "link"/"no_link"/"imported"."""
+    positive = ",".join(f"'{s}'" for s in db.POSITIVE_STAGES)
     rows = conn.execute(
         "SELECT d.variant, COUNT(*) AS sent, SUM(s.outcome = 'replied') AS replied, "
-        "SUM(s.outcome = 'unsubscribed') AS opted_out, SUM(s.outcome = 'bounced') AS bounced "
+        "SUM(s.outcome = 'unsubscribed') AS opted_out, SUM(s.outcome = 'bounced') AS bounced, "
+        f"SUM(r.deal_stage IN ({positive})) AS interested, SUM(r.deal_stage = 'customer') AS customers "
         "FROM drafts d LEFT JOIN email_sends s ON s.email = d.email "
+        "LEFT JOIN restaurants r ON r.id = d.restaurant_id "
         "WHERE d.kind = 'initial' AND d.status = 'sent' GROUP BY d.variant ORDER BY d.variant").fetchall()
-    by_variant = [{"variant": r["variant"] or "unknown", "sent": r["sent"], "replied": r["replied"] or 0,
-                   "opted_out": r["opted_out"] or 0, "bounced": r["bounced"] or 0} for r in rows]
+    keys = ("sent", "replied", "opted_out", "bounced", "interested", "customers")
+    by_variant = [{"variant": r["variant"] or "unknown", **{k: r[k] or 0 for k in keys}} for r in rows]
     by_length: dict[str, dict] = {}
     for r in by_variant:
         length = r["variant"].split("-")[0] if r["variant"].startswith(("short", "full")) else "older"
-        agg = by_length.setdefault(length, {"variant": length, "sent": 0, "replied": 0, "opted_out": 0, "bounced": 0})
-        for k in ("sent", "replied", "opted_out", "bounced"):
+        agg = by_length.setdefault(length, {"variant": length, **{k: 0 for k in keys}})
+        for k in keys:
             agg[k] += r[k]
     for r in [*by_variant, *by_length.values()]:
         r["reply_rate"] = r["replied"] / r["sent"] if r["sent"] else 0.0

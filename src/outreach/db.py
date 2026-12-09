@@ -21,6 +21,7 @@ Scrapers commit after every item, so an interrupted run never loses work.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -29,7 +30,7 @@ from typing import Iterable, Iterator
 
 from outreach import text
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -50,6 +51,12 @@ SOCIAL_STATUSES = ("", "recent", "quiet", "stale", "deleted", "closed", "age_gat
 OUTCOMES = ("replied", "bounced", "unsubscribed")
 
 EMAIL_SOURCES = ("foodyas", "website", "facebook", "manual", "legacy")
+# After a reply: where the conversation is. '' = no stage yet.
+DEAL_STAGES = {
+    "interested": "Interested", "demo_booked": "Call/demo booked", "setting_up": "Setting up",
+    "customer": "Customer", "not_now": "Not now", "lost": "Not interested",
+}
+POSITIVE_STAGES = ("interested", "demo_booked", "setting_up", "customer")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -290,7 +297,29 @@ CREATE TABLE IF NOT EXISTS fb_activity (
 );
 """
 
-MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5, 6: MIGRATION_V6}
+# Version 7: what happens after a reply — the deal stage and next step per lead, and
+# the replies themselves (their own words, for answering them).
+MIGRATION_V7 = """
+ALTER TABLE restaurants ADD COLUMN deal_stage     TEXT NOT NULL DEFAULT '';  -- see DEAL_STAGES
+ALTER TABLE restaurants ADD COLUMN next_action_at TEXT NOT NULL DEFAULT '';  -- YYYY-MM-DD
+ALTER TABLE restaurants ADD COLUMN next_action    TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS replies (
+    id            INTEGER PRIMARY KEY,
+    email         TEXT NOT NULL,
+    restaurant_id INTEGER REFERENCES restaurants(id),
+    kind          TEXT NOT NULL,              -- replied | unsubscribed
+    subject       TEXT NOT NULL DEFAULT '',
+    body          TEXT NOT NULL DEFAULT '',   -- their words, without the quoted email
+    message_id    TEXT NOT NULL DEFAULT '',
+    received_at   TEXT NOT NULL,
+    answered_at   TEXT NOT NULL DEFAULT ''    -- '' = still waiting for an answer
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_replies_message ON replies(message_id) WHERE message_id != '';
+CREATE INDEX IF NOT EXISTS idx_replies_lead ON replies(restaurant_id);
+"""
+
+MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5, 6: MIGRATION_V6,
+              7: MIGRATION_V7}
 
 # A lead's place in the pipeline, derived from the data (never stored, so it can't
 # drift): new → scored → email_found → drafted → approved → sent → followed_up,
@@ -559,6 +588,51 @@ def record_fb_activity(conn: sqlite3.Connection, fb_id: str, last_post: str, sta
         changed += conn.execute("UPDATE restaurants SET social_status = ?, updated_at = ? "
                                 "WHERE restaurant_id = ? AND social_status = ''", (status, now(), fb_id)).rowcount
     return changed
+
+
+# ── Replies and deals ─────────────────────────────────────────────────────────
+
+def lead_for_email(conn: sqlite3.Connection, email: str) -> int | None:
+    """The lead an address belongs to: the one we emailed at it, else the one that has it."""
+    row = conn.execute("SELECT restaurant_id FROM drafts WHERE email = ? AND status = 'sent' "
+                       "ORDER BY sent_at DESC LIMIT 1", (norm_email(email),)).fetchone() or conn.execute(
+        "SELECT id FROM restaurants WHERE email = ? ORDER BY id LIMIT 1", (norm_email(email),)).fetchone()
+    return row[0] if row else None
+
+
+def record_reply(conn: sqlite3.Connection, email: str, kind: str, subject: str, body: str,
+                 message_id: str = "", received_at: str = "") -> bool:
+    """Keep a reply's own words. False if this message was stored already."""
+    if message_id and conn.execute("SELECT 1 FROM replies WHERE message_id = ?", (message_id,)).fetchone():
+        return False
+    conn.execute(
+        "INSERT INTO replies (email, restaurant_id, kind, subject, body, message_id, received_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (norm_email(email), lead_for_email(conn, email), kind, subject[:300], body.strip()[:4000], message_id,
+         received_at or now()))
+    return True
+
+
+def set_deal(conn: sqlite3.Connection, restaurant_pk: int, stage: str, next_action_at: str = "",
+             next_action: str = "") -> None:
+    """Set a lead's deal stage and next step. Setting a stage answers its waiting replies."""
+    if stage not in DEAL_STAGES and stage != "":
+        raise ValueError(stage)
+    next_action_at = next_action_at.strip()
+    if next_action_at and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", next_action_at):
+        raise ValueError(next_action_at)
+    conn.execute("UPDATE restaurants SET deal_stage = ?, next_action_at = ?, next_action = ?, updated_at = ? "
+                 "WHERE id = ?", (stage, next_action_at, next_action.strip()[:300], now(), restaurant_pk))
+    if stage:
+        mark_answered(conn, restaurant_pk)
+
+
+def mark_answered(conn: sqlite3.Connection, restaurant_pk: int) -> int:
+    return conn.execute("UPDATE replies SET answered_at = ? WHERE restaurant_id = ? AND answered_at = ''",
+                        (now(), restaurant_pk)).rowcount
+
+
+WAITING_REPLIES_SQL = "SELECT * FROM replies WHERE kind = 'replied' AND answered_at = ''"
 
 
 # ── Email state ───────────────────────────────────────────────────────────────

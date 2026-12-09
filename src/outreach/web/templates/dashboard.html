@@ -13,6 +13,10 @@
       {% if st == 'sent' %}<small>{{ stats.sent_by_app|num }} from this app</small>{% endif %}</a>
   {% endfor %}
 </section>
+{% if replies_waiting %}
+  <div class="flash"><b>{{ replies_waiting }}</b> {{ 'reply is' if replies_waiting == 1 else 'replies are' }} waiting for an answer.
+    <a href="{{ url_for('replies_page') }}">Open Replies</a></div>
+{% endif %}
 {% if send_records.imported or send_records.imported_failed %}
   <div class="flash">
     <b>{{ send_records.imported|num }}</b> addresses are marked “sent” by the old scripts' <code>email_status.json</code>
@@ -61,16 +65,18 @@
     <h2>Which version gets replies</h2>
     {% if variants.by_variant %}
       <table class="compact">
-        <thead><tr><th>Version</th><th class="num">Sent</th><th class="num">Replied</th><th class="num">Reply rate</th><th class="num">Opted out</th><th class="num">Bounced</th></tr></thead>
+        <thead><tr><th>Version</th><th class="num">Sent</th><th class="num">Replied</th><th class="num">Reply rate</th><th class="num">Interested</th><th class="num">Customers</th><th class="num">Opted out</th><th class="num">Bounced</th></tr></thead>
         <tbody>
         {% for r in variants.by_length %}
           <tr><td><b>{{ {'short': 'Short (~120 words)', 'full': 'Full (~240 words)', 'older': 'Before variants'}.get(r.variant, r.variant) }}</b></td>
               <td class="num">{{ r.sent }}</td><td class="num">{{ r.replied }}</td><td class="num"><b>{{ '%.1f'|format(r.reply_rate * 100) }}%</b></td>
+              <td class="num">{{ r.interested }}</td><td class="num">{{ r.customers }}</td>
               <td class="num">{{ r.opted_out }}</td><td class="num">{{ r.bounced }}</td></tr>
         {% endfor %}
         {% for r in variants.by_variant if variants.by_variant|length > 1 %}
           <tr class="muted"><td>&nbsp;&nbsp;{{ r.variant }}</td><td class="num">{{ r.sent }}</td><td class="num">{{ r.replied }}</td>
-              <td class="num">{{ '%.1f'|format(r.reply_rate * 100) }}%</td><td class="num">{{ r.opted_out }}</td><td class="num">{{ r.bounced }}</td></tr>
+              <td class="num">{{ '%.1f'|format(r.reply_rate * 100) }}%</td><td class="num">{{ r.interested }}</td><td class="num">{{ r.customers }}</td>
+              <td class="num">{{ r.opted_out }}</td><td class="num">{{ r.bounced }}</td></tr>
         {% endfor %}
         </tbody>
       </table>

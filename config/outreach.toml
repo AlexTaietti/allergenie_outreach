@@ -74,6 +74,12 @@ competitor_markers = [
   "choose your allergens", "allergy filter", "dietary filter",
 ]
 
+[replies]
+# Paragraphs offered on the Replies page when you answer someone. The built-in ones are
+# "Price", "Demo", "Setup", "Several sites", "Seasonal / off-season", "Book a call" and
+# "Not now". Use the same title to replace one, a new title to add one, "" to hide one.
+# "Setup" = """I'd be happy to set it up for you. Send me your menu and I'll do the rest."""
+
 [tiers]
 # final_score thresholds
 A = 9

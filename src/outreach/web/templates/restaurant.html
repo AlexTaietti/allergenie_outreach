@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf, status_pill, email_actions with context %}
+{% from "_macros.html" import csrf, status_pill, email_actions, deal_form with context %}
 {% block title %}{{ r.name }}{% endblock %}
 {% block content %}
 <p><a href="{{ request.referrer if request.referrer and '/restaurants' in request.referrer and request.referrer != request.url else url_for('restaurants') }}">← Back</a></p>
@@ -87,6 +87,14 @@
         <p>{{ email_actions(r.email, suppressed, request.path) }}</p>
       {% else %}
         <p class="muted">No email yet.</p>
+      {% endif %}
+      {% if replies or r.deal_stage or (send and send.outcome == 'replied') %}
+        <h3>Conversation</h3>
+        {{ deal_form(r.id, r.deal_stage, r.next_action_at, r.next_action, request.path) }}
+        {% for x in replies %}
+          <details {{ 'open' if loop.first }}><summary class="small">{{ x.received_at|when }} · {{ x.kind }} · {{ x.subject }}{% if not x.answered_at and x.kind == 'replied' %} <span class="pill warn">waiting</span>{% endif %}</summary>
+            <pre class="email">{{ x.body }}</pre></details>
+        {% endfor %}
       {% endif %}
       {% if replaced %}
         <h3>Address changes</h3>

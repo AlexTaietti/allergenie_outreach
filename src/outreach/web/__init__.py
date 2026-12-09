@@ -9,13 +9,14 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+from datetime import date
 from math import ceil
 from urllib.parse import urlencode
 
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from outreach import appconfig, db, drafts, export, qualify, replacements, text
+from outreach import appconfig, db, drafts, export, qualify, replacements, replies, text
 from outreach.jobs import JOB_KINDS, JobError, JobRunner
 from outreach.mailer import sender
 from outreach.mailer.config import ConfigError, load_config
@@ -159,6 +160,8 @@ def create_app(settings: Settings | None = None) -> Flask:
             "csrf_token": csrf_token, "page_url": page_url, "state_labels": STATE_LABELS,
             "running_jobs": conn.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('running', 'stopping')").fetchone()[0],
             "to_review": conn.execute("SELECT COUNT(*) FROM drafts WHERE status = 'draft'").fetchone()[0],
+            "replies_waiting": conn.execute(f"SELECT COUNT(*) FROM ({db.WAITING_REPLIES_SQL})").fetchone()[0],
+            "deal_stages": db.DEAL_STAGES,
         }
 
     @app.template_filter("num")
@@ -268,6 +271,8 @@ def create_app(settings: Settings | None = None) -> Flask:
             "dead": db.dead_reason(conn, email) if email else "",
             "dead_labels": db.DEAD_LABELS,
             "replaced": replacements.history(conn, pk),
+            "replies": conn.execute("SELECT * FROM replies WHERE restaurant_id = ? ORDER BY received_at DESC",
+                                    (pk,)).fetchall(),
             "drafts": conn.execute("SELECT * FROM drafts WHERE restaurant_id = ? ORDER BY id DESC", (pk,)).fetchall(),
             "fields": db.EDITABLE_FIELDS,
             "business_types": db.BUSINESS_TYPES,
@@ -347,6 +352,58 @@ def create_app(settings: Settings | None = None) -> Flask:
                 findings, sites = drafts._context(conn, made[0])
                 draft_id = drafts.save(conn, made[0], drafts.compose(made[0], cfg(), findings=findings, sites=sites), cfg())
         return redirect(url_for("review", status="draft") + f"#d{draft_id}")
+
+    @app.post("/restaurants/<int:pk>/deal")
+    def restaurant_deal(pk: int):
+        conn = get_db()
+        if not db.get_restaurant(conn, pk):
+            abort(404)
+        try:
+            with db.transaction(conn):
+                db.set_deal(conn, pk, request.form.get("deal_stage", ""), request.form.get("next_action_at", ""),
+                            request.form.get("next_action", ""))
+                if request.form.get("answered"):
+                    db.mark_answered(conn, pk)
+        except ValueError:
+            flash("Pick a stage from the list and a date like 2026-12-31.", "error")
+        else:
+            flash("Saved.", "ok")
+        return redirect(back(url_for("restaurant", pk=pk)))
+
+    @app.post("/replies/<int:reply_id>/answered")
+    def reply_answered(reply_id: int):
+        conn = get_db()
+        with db.transaction(conn):
+            conn.execute("UPDATE replies SET answered_at = ? WHERE id = ?", (db.now(), reply_id))
+        return redirect(back(url_for("replies_page")))
+
+    @app.get("/replies")
+    def replies_page():
+        conn = get_db()
+        c = cfg()
+        waiting = [dict(r) for r in conn.execute(
+            f"SELECT w.*, r.name, r.city, r.deal_stage, r.next_action_at, r.next_action FROM ({db.WAITING_REPLIES_SQL}) w "
+            "LEFT JOIN restaurants r ON r.id = w.restaurant_id ORDER BY w.received_at")]
+        briefs = {}
+        for w in waiting:
+            if w["restaurant_id"] and w["restaurant_id"] not in briefs:
+                lead = dict(db.get_restaurant(conn, w["restaurant_id"]))
+                thread = [dict(x) for x in conn.execute(
+                    "SELECT * FROM replies WHERE restaurant_id = ? ORDER BY received_at", (w["restaurant_id"],))]
+                briefs[w["restaurant_id"]] = replies.brief(lead, thread, c)
+        deals = conn.execute(
+            "SELECT r.id, r.name, r.city, r.email, r.deal_stage, r.next_action_at, r.next_action, "
+            "(SELECT MAX(received_at) FROM replies x WHERE x.restaurant_id = r.id) AS last_reply "
+            "FROM restaurants r WHERE r.deal_stage != '' "
+            "ORDER BY r.next_action_at = '', r.next_action_at, r.updated_at DESC").fetchall()
+        unstaged = conn.execute(
+            "SELECT r.id, r.name, r.city, r.email, MAX(x.received_at) AS last_reply FROM replies x "
+            "JOIN restaurants r ON r.id = x.restaurant_id WHERE x.kind = 'replied' AND r.deal_stage = '' "
+            "AND x.answered_at != '' GROUP BY r.id ORDER BY last_reply DESC").fetchall()
+        counts = dict(conn.execute("SELECT deal_stage, COUNT(*) FROM restaurants WHERE deal_stage != '' "
+                                   "GROUP BY deal_stage").fetchall())
+        return render_template("replies.html", waiting=waiting, briefs=briefs, deals=deals, unstaged=unstaged,
+                               counts=counts, snippets=replies.snippets(c), today=date.today().isoformat())
 
     @app.post("/restaurants/<int:pk>/outcome")
     def restaurant_outcome(pk: int):
