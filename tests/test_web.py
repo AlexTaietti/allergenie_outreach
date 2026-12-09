@@ -175,3 +175,11 @@ def test_clear_imported_sends_button(client, conn):
     assert "Cleared 1 imported" in r.get_data(as_text=True)
     assert conn.execute("SELECT COUNT(*) FROM email_sends").fetchone()[0] == 0
     assert "Clear imported records" not in client.get("/").get_data(as_text=True)
+
+
+def test_every_job_kind_has_a_form_on_the_jobs_page(settings):
+    from outreach.jobs import JOB_KINDS
+    page = create_app(settings).test_client().get("/jobs").get_data(as_text=True)
+    on_review_page = {"send", "send-test"}       # sending is started from the review queue
+    missing = [key for key in JOB_KINDS if key not in on_review_page and f'id="{key}"' not in page]
+    assert missing == []
