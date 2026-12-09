@@ -89,11 +89,20 @@ def bounce_stats(conn: sqlite3.Connection) -> tuple[int, int, float]:
 
 
 def bounce_pause(conn: sqlite3.Connection, cfg: AppConfig) -> str:
+    """Over the bounce limit: first emails go only to addresses verified as valid (and
+    follow-ups, whose address took the first email) until the rate drops back. A full
+    stop could never lift itself: with no sends, the rate can't fall."""
     bounced, sent, rate = bounce_stats(conn)
     if sent >= cfg.sending.min_sends_for_bounce_check and rate > cfg.sending.max_bounce_rate:
         return (f"bounce rate is {rate:.1%} ({bounced}/{sent}), above {cfg.sending.max_bounce_rate:.1%} — "
-                "sending is paused. Verify addresses and clean the list before continuing.")
+                "first emails go only to addresses verified as valid until it drops. Run Verify emails "
+                "on the approved ones.")
     return ""
+
+
+def needs_verification(conn: sqlite3.Connection, draft: sqlite3.Row) -> bool:
+    """While over the bounce limit, a first email to an address not verified as valid waits."""
+    return draft["kind"] == "initial" and db.verification_status(conn, draft["email"]) != "valid"
 
 
 # ── Queue ─────────────────────────────────────────────────────────────────────
@@ -246,11 +255,12 @@ def run(conn: sqlite3.Connection, config: SmtpConfig | None, cfg: AppConfig, *, 
     log.info("=" * 60)
     need_gap = False  # wait between emails, never before the first
     waited_for = None  # the window opening already waited for (never wait twice for the same one)
+    announced = ""     # the bounce-limit warning, logged once
     while True:
         pause = bounce_pause(conn, cfg)
-        if pause:
-            log.error(f"⏸  {pause}")
-            break
+        if pause and pause != announced:
+            log.warning(f"⚠  {pause}")
+            announced = pause
         open_, why = window(cfg)
         if not open_ and not ignore_hours:
             opening = next_opening(cfg)
@@ -273,9 +283,12 @@ def run(conn: sqlite3.Connection, config: SmtpConfig | None, cfg: AppConfig, *, 
         if max_sends is not None and sent >= max_sends:
             break
 
-        next_draft, waiting = None, 0
+        next_draft, waiting, unverified = None, 0, 0
         for d in queue(conn):
             problem = problem_with(conn, d, cfg)
+            if not problem and pause and needs_verification(conn, d):
+                unverified += 1
+                continue
             if not problem:
                 next_draft = d
                 break
@@ -289,11 +302,14 @@ def run(conn: sqlite3.Connection, config: SmtpConfig | None, cfg: AppConfig, *, 
                     conn.execute("UPDATE drafts SET status = 'blocked', error = ?, updated_at = ? WHERE id = ?",
                                  (problem, db.now(), d["id"]))
         if next_draft is None:
-            log.info("Nothing left to send" + (f" ({waiting} follow-ups not due yet)." if waiting else "."))
+            log.info("Nothing left to send" + (f" ({waiting} follow-ups not due yet)" if waiting else "")
+                     + (f" ({unverified} first emails wait for a verified address: run Verify emails)"
+                        if unverified else "") + ".")
             break
 
         if dry_run:
-            ready = [d for d in queue(conn) if not problem_with(conn, d, cfg)]
+            ready = [d for d in queue(conn) if not problem_with(conn, d, cfg)
+                     and not (pause and needs_verification(conn, d))]
             for d in ready[: cfg.sending.daily_limit - done_today]:
                 log.info(f"  [DRY RUN] would send #{d['id']} {d['kind']} → {d['email']}  “{d['subject']}”")
             break
