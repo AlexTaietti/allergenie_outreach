@@ -100,6 +100,28 @@ def bounce_warning(conn: sqlite3.Connection, cfg: AppConfig) -> str:
 
 # ── Queue ─────────────────────────────────────────────────────────────────────
 
+def check_mail_server(conn: sqlite3.Connection, draft: sqlite3.Row) -> str:
+    """Just before a first email: does the address's domain still receive mail? A DNS
+    lookup only, no connection to their server, so it can't get this machine's IP
+    listed. A dead domain (closed business, lapsed domain) is recorded as no_mx and
+    the lead is switched to its next address, or cleared; its drafts go back to
+    review. Returns what happened, or '' to send (a failed lookup sends as normal)."""
+    from outreach import replacements
+    from outreach.mailer import verify
+    email = draft["email"]
+    status, _, why = verify.mail_hosts(email.split("@", 1)[1])
+    if status != "dead":
+        return ""
+    with db.transaction(conn):
+        db.record_verification(conn, email, "no_mx", f"{why} (checked before sending)")
+        changes = replacements.replace_address(conn, email, "no_mx")
+        conn.execute("UPDATE drafts SET status = 'blocked', error = ?, updated_at = ? "
+                     "WHERE id = ? AND status = 'approved'", (f"dead address: {why}", db.now(), draft["id"]))
+    mine = next((c for c in changes if c["restaurant_id"] == draft["restaurant_id"]), None)
+    return why + (f"; switched to {mine['new']}, back in review" if mine and mine["new"] else
+                  "; no other address, cleared")
+
+
 def queue(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Approved emails, oldest approval first."""
     return conn.execute("SELECT * FROM drafts WHERE status = 'approved' AND kind != 'form' "
@@ -292,6 +314,13 @@ def run(conn: sqlite3.Connection, config: SmtpConfig | None, cfg: AppConfig, *, 
         if next_draft is None:
             log.info("Nothing left to send" + (f" ({waiting} follow-ups not due yet)." if waiting else "."))
             break
+
+        if not dry_run and next_draft["kind"] == "initial":
+            dead = check_mail_server(conn, next_draft)
+            if dead:
+                blocked += 1
+                log.info(f"  ✗ #{next_draft['id']} {next_draft['email']}: {dead}")
+                continue          # nothing was sent: no gap needed before the next one
 
         if dry_run:
             ready = [d for d in queue(conn) if not problem_with(conn, d, cfg)]

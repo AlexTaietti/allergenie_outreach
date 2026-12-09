@@ -4,6 +4,7 @@ import json
 
 from outreach import db, drafts, replacements
 from outreach.mailer import inbox, sender, verify
+from outreach.mailer.verify import mail_hosts as real_mail_hosts   # before conftest's no_dns stubs it
 from outreach.scrapers import website
 from tests.conftest import add_restaurant, qualify_all
 from tests.test_inbox import bounce
@@ -164,7 +165,7 @@ class FakeVerifySMTP:
 
 
 def use_fake(monkeypatch, **kw):
-    monkeypatch.setattr(verify, "get_mx_hosts", lambda domain: ["mx.test"])
+    monkeypatch.setattr(verify, "mail_hosts", lambda domain: ("ok", ["mx.test"], ""))
     fake = FakeVerifySMTP(**kw)
     monkeypatch.setattr(verify.smtplib, "SMTP", lambda timeout: fake)
     return fake
@@ -197,13 +198,13 @@ def test_verify_reports_a_refused_greeting(monkeypatch):
             raise verify.smtplib.SMTPConnectError(554, b"Your IP is listed")
         fake.connect = connect
         return fake
-    monkeypatch.setattr(verify, "get_mx_hosts", lambda domain: ["mx.test"])
+    monkeypatch.setattr(verify, "mail_hosts", lambda domain: ("ok", ["mx.test"], ""))
     monkeypatch.setattr(verify.smtplib, "SMTP", refuse)
     assert verify.verify_email("someone@venue.co.uk") == ("error", "mx.test refused at connect 554: Your IP is listed")
 
 
 def test_verify_checks_mail_from(monkeypatch):
-    monkeypatch.setattr(verify, "get_mx_hosts", lambda domain: ["mx.test"])
+    monkeypatch.setattr(verify, "mail_hosts", lambda domain: ("ok", ["mx.test"], ""))
     fake = FakeVerifySMTP(mail_code=553)
     monkeypatch.setattr(verify.smtplib, "SMTP", lambda timeout: fake)
     status, detail = verify.verify_email("someone@venue.co.uk")
@@ -248,3 +249,67 @@ def test_review_and_lead_pages_show_address_status(conn, cfg, settings, monkeypa
     assert db.get_restaurant(conn, c)["email"] == "hello@three.co.uk"
     assert db.get_restaurant(conn, a)["email"] == "info@one.co.uk"   # other leads untouched
     assert db.get_restaurant(conn, b)["email"] == "info@two.co.uk"
+
+
+def test_mail_hosts_tells_dead_from_unknown(monkeypatch):
+    import dns.exception
+    import dns.resolver
+
+    class MX:
+        def __init__(self, host, pref=10):
+            self.exchange, self.preference = host + ".", pref
+    zone = {("venue.co.uk", "MX"): [MX("mx2.venue.co.uk", 20), MX("mx1.venue.co.uk")],
+            ("webonly.co.uk", "MX"): dns.resolver.NoAnswer, ("webonly.co.uk", "A"): ["1.2.3.4"],
+            ("parked.co.uk", "MX"): dns.resolver.NoAnswer, ("parked.co.uk", "A"): dns.resolver.NoAnswer,
+            ("parked.co.uk", "AAAA"): dns.resolver.NoAnswer,
+            ("nomail.co.uk", "MX"): [MX("", 0)],
+            ("gone.co.uk", "MX"): dns.resolver.NXDOMAIN,
+            ("slow.co.uk", "MX"): dns.exception.Timeout}
+
+    def resolve(name, rtype):
+        answer = zone[(name, rtype)]
+        if isinstance(answer, type) and issubclass(answer, Exception):
+            raise answer()
+        return answer
+    monkeypatch.setattr(dns.resolver, "resolve", resolve)
+    monkeypatch.setattr(verify, "_mx_cache", {})
+    assert real_mail_hosts("venue.co.uk")[:2] == ("ok", ["mx1.venue.co.uk", "mx2.venue.co.uk"])
+    assert real_mail_hosts("webonly.co.uk")[:2] == ("ok", ["webonly.co.uk"])      # implicit MX: mail still arrives
+    assert real_mail_hosts("parked.co.uk")[0] == "dead"
+    assert real_mail_hosts("nomail.co.uk") == ("dead", [], "nomail.co.uk accepts no mail (null MX)")
+    assert real_mail_hosts("gone.co.uk") == ("dead", [], "gone.co.uk doesn't exist")
+    assert real_mail_hosts("slow.co.uk")[0] == "unknown"                          # a timeout isn't a dead domain
+    assert "slow.co.uk" not in verify._mx_cache                                    # and is asked again next time
+    monkeypatch.setattr(verify, "mail_hosts", real_mail_hosts)
+    assert verify.verify_email("a@slow.co.uk")[0] == "error"                       # was "no_mx" (dead) before
+    assert verify.verify_email("a@gone.co.uk") == ("no_mx", "gone.co.uk doesn't exist")
+
+
+def test_sender_checks_the_domain_before_a_first_email(conn, cfg, mailbox, monkeypatch):
+    fake, config = mailbox
+    pk, did = approved(conn, cfg, 1, name="One Cafe", email="info@onecafe-old.co.uk", website="https://onecafe.co.uk")
+    _, ok_id = approved(conn, cfg, 2, email="info@two.co.uk")
+    with db.transaction(conn):   # the website crawl also found a current address
+        conn.execute("INSERT INTO website_attempts (url_key, website, emails, attempted_at) "
+                     "VALUES ('onecafe.co.uk', 'https://onecafe.co.uk', ?, ?)",
+                     ('["hello@onecafe.co.uk", "info@onecafe-old.co.uk"]', db.now()))
+    looked_up = []
+
+    def mail_hosts(domain):
+        looked_up.append(domain)
+        return ("dead", [], f"{domain} doesn't exist") if domain == "onecafe-old.co.uk" else ("ok", ["mx"], "")
+    monkeypatch.setattr(verify, "mail_hosts", mail_hosts)
+    assert sender.run(conn, config, cfg, sleep=lambda s: None)["sent"] == 1
+    assert [m["To"] for m in fake.sent] == ["info@two.co.uk"]
+    assert looked_up == ["onecafe-old.co.uk", "two.co.uk"]
+    assert db.verification_status(conn, "info@onecafe-old.co.uk") == "no_mx"
+    assert db.get_restaurant(conn, pk)["email"] == "hello@onecafe.co.uk"          # switched to the next address
+    row = conn.execute("SELECT status, email FROM drafts WHERE id = ?", (did,)).fetchone()
+    assert (row["status"], row["email"]) == ("draft", "hello@onecafe.co.uk")     # back in review, not sent
+
+
+def test_a_failed_dns_lookup_still_sends(conn, cfg, mailbox, monkeypatch):
+    fake, config = mailbox
+    approved(conn, cfg, 1, email="info@one.co.uk")
+    monkeypatch.setattr(verify, "mail_hosts", lambda domain: ("unknown", [], "DNS lookup failed (Timeout)"))
+    assert sender.run(conn, config, cfg, sleep=lambda s: None)["sent"] == 1

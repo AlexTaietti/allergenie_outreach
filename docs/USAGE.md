@@ -289,7 +289,11 @@ working days, at most `daily_limit` a day, spacing emails `min_gap_minutes`–
 another opens later that day, it waits for it. One window (`["09:30", "17:00"]`)
 works too. The bounce rate is information only: above `max_bounce_rate` the dashboard,
 review queue and send log warn you, but nothing is held back. Follow-ups thread onto the first email (`Re:`,
-`In-Reply-To`, `References`). Each draft is re-checked just before sending:
+`In-Reply-To`, `References`). Just before each first email, the address's domain is
+looked up in DNS (no connection to their mail server, so it's safe from a home IP): a
+domain that no longer exists or receives no mail is recorded as `no_mx`, and the lead
+is switched to its next address (or cleared) with its draft back in review. A failed
+lookup sends as normal. Each draft is also re-checked just before sending:
 suppressed, opted out, bounced, dead address (`invalid` / `no_mx`), no longer the
 lead's address (e.g. `qualify` removed it as junk), already emailed,
 do-not-contact, disqualified since, or a sole trader/partnership → blocked. When

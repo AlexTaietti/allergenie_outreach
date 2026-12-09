@@ -30,6 +30,13 @@ def smtp_config(settings):
     return settings.smtp_config
 
 
+@pytest.fixture(autouse=True)
+def no_dns(monkeypatch):
+    """Tests never touch real DNS: every domain receives mail unless a test says otherwise."""
+    from outreach.mailer import verify
+    monkeypatch.setattr(verify, "mail_hosts", lambda domain: ("ok", ["mx.test"], ""))
+
+
 @pytest.fixture
 def cfg():
     from outreach import appconfig

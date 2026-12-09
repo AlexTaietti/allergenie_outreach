@@ -42,22 +42,47 @@ NULL_SENDER = ""             # smtplib sends it as MAIL FROM:<>
 DEFAULT_DELAY = 1.0
 STATUSES = ("valid", "invalid", "catch_all", "no_mx", "error")
 
-_mx_cache: dict[str, list[str]] = {}
+_mx_cache: dict[str, tuple[str, list[str], str]] = {}
 
 
-def get_mx_hosts(domain: str) -> list[str]:
-    """MX hosts for a domain, sorted by priority. Cached."""
+def mail_hosts(domain: str) -> tuple[str, list[str], str]:
+    """(status, hosts, detail) for where a domain's mail goes. A DNS-only lookup: it
+    never connects to the mail server, so it's safe from any network.
+
+      ok       MX hosts by priority, or the domain itself when it has no MX but an
+               address record (mail still goes there, RFC 5321 "implicit MX")
+      dead     the domain doesn't exist, has neither MX nor address, or publishes a
+               "null MX" (RFC 7505: it accepts no mail)
+      unknown  the lookup failed (timeout, no answer from its name servers): says
+               nothing about the address, so it's never treated as dead
+    """
     import dns.exception
     import dns.resolver
 
     if domain in _mx_cache:
         return _mx_cache[domain]
     try:
-        answers = dns.resolver.resolve(domain, "MX")
-        result = [str(r.exchange).rstrip(".") for r in sorted(answers, key=lambda r: r.preference)]
-    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN,
-            dns.resolver.NoNameservers, dns.exception.Timeout):
-        result = []
+        try:
+            answers = dns.resolver.resolve(domain, "MX")
+            hosts = [str(r.exchange).rstrip(".") for r in sorted(answers, key=lambda r: r.preference)]
+            if hosts in ([], [""]):
+                result = ("dead", [], f"{domain} accepts no mail (null MX)")
+            else:
+                result = ("ok", [h for h in hosts if h], "")
+        except dns.resolver.NoAnswer:
+            for rtype in ("A", "AAAA"):
+                try:
+                    dns.resolver.resolve(domain, rtype)
+                    result = ("ok", [domain], "")
+                    break
+                except dns.resolver.NoAnswer:
+                    continue
+            else:
+                result = ("dead", [], f"No mail server for {domain} (no MX or address record)")
+    except dns.resolver.NXDOMAIN:
+        result = ("dead", [], f"{domain} doesn't exist")
+    except (dns.resolver.NoNameservers, dns.exception.Timeout, dns.exception.DNSException) as exc:
+        return ("unknown", [], f"DNS lookup for {domain} failed ({type(exc).__name__})")   # not cached
     _mx_cache[domain] = result
     return result
 
@@ -78,9 +103,11 @@ def _verdict(mx: str, code: int, msg: str, fake_code: int | None) -> tuple[str, 
 def verify_email(email: str) -> tuple[str, str]:
     """Return (status, detail) for one address."""
     domain = email.split("@", 1)[1]
-    mx_hosts = get_mx_hosts(domain)
-    if not mx_hosts:
-        return "no_mx", f"No MX records for {domain}"
+    found, mx_hosts, why = mail_hosts(domain)
+    if found == "dead":
+        return "no_mx", why
+    if found == "unknown":
+        return "error", why
 
     for mx in mx_hosts[:2]:  # top 2 MX servers
         step, code, msg = "connect", None, ""
