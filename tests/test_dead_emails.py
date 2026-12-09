@@ -83,7 +83,18 @@ def test_replacement_picks_next_usable_address_and_unapproves(conn, cfg):
     assert [tuple(a) for a in audit] == [("info@littlethai.co.uk", "someone@gmail.com", "website", "invalid")]
 
 
-def test_replacement_falls_back_to_facebook_then_clears(conn, cfg):
+def dns(monkeypatch, dead=(), unknown=()):
+    def fake(domain):
+        if domain in dead:
+            return ("dead", [], f"{domain} does not exist")
+        if domain in unknown:
+            return ("unknown", [], "timeout")
+        return ("ok", [f"mx.{domain}"], "")
+    monkeypatch.setattr(verify, "mail_hosts", fake)
+
+
+def test_replacement_falls_back_to_facebook_then_clears(conn, cfg, monkeypatch):
+    dns(monkeypatch, dead={"one.co.uk"})
     a = add_restaurant(conn, 1, email="dead@one.co.uk", website="https://one.co.uk")
     b = add_restaurant(conn, 2, email="dead@two.co.uk")
     with db.transaction(conn):
@@ -313,3 +324,33 @@ def test_a_failed_dns_lookup_still_sends(conn, cfg, mailbox, monkeypatch):
     approved(conn, cfg, 1, email="info@one.co.uk")
     monkeypatch.setattr(verify, "mail_hosts", lambda domain: ("unknown", [], "DNS lookup failed (Timeout)"))
     assert sender.run(conn, config, cfg, sleep=lambda s: None)["sent"] == 1
+
+
+def test_wrong_no_mx_results_are_undone_by_a_dns_recheck(conn, cfg, monkeypatch):
+    # An older lookup marked these no_mx; DNS now says which really receive mail.
+    a = add_restaurant(conn, 1, email="info@alive.co.uk", website="https://alive.co.uk")
+    b = add_restaurant(conn, 2, email="info@moved.co.uk", website="https://moved.co.uk")
+    c = add_restaurant(conn, 3, email="info@emailed.co.uk", website="https://emailed.co.uk")
+    d = add_restaurant(conn, 4, email="info@gone.co.uk")
+    crawled(conn, ["info@moved.co.uk", "hello@moved.co.uk"], best="info@moved.co.uk", site="https://moved.co.uk")
+    crawled(conn, ["info@emailed.co.uk", "hi@emailed.co.uk"], best="info@emailed.co.uk", site="https://emailed.co.uk")
+    for e in ("info@alive.co.uk", "info@moved.co.uk", "info@emailed.co.uk", "info@gone.co.uk", "x@slow.co.uk"):
+        verified(conn, e, "no_mx")
+    dns(monkeypatch, dead={"alive.co.uk", "moved.co.uk", "emailed.co.uk", "gone.co.uk"}, unknown={"slow.co.uk"})
+    replacements.run(conn)
+    assert [db.get_restaurant(conn, pk)["email"] for pk in (a, b, c, d)] == ["", "hello@moved.co.uk",
+                                                                              "hi@emailed.co.uk", ""]
+    with db.transaction(conn):
+        db.record_send(conn, "hi@emailed.co.uk", True)      # the new address has been emailed: keep it
+
+    dns(monkeypatch, dead={"gone.co.uk"}, unknown={"slow.co.uk"})
+    assert replacements.recheck_no_mx(conn, dry_run=True)["alive"] == 3
+    assert db.get_restaurant(conn, a)["email"] == ""                       # dry run changed nothing
+    counts = replacements.recheck_no_mx(conn)
+    assert counts == {"checked": 5, "alive": 3, "restored": 2, "kept": 1}
+    assert [db.get_restaurant(conn, pk)["email"] for pk in (a, b, c, d)] == ["info@alive.co.uk", "info@moved.co.uk",
+                                                                              "hi@emailed.co.uk", ""]
+    assert db.get_restaurant(conn, b)["email_source"] == "website"
+    assert {r["email"] for r in conn.execute("SELECT email FROM email_verifications WHERE status = 'no_mx'")} \
+        == {"info@gone.co.uk", "x@slow.co.uk"}                            # dead and unknown stay as they were
+    assert replacements.recheck_no_mx(conn)["alive"] == 0

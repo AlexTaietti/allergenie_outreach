@@ -15,6 +15,10 @@ before anything is sent). Every swap is logged in `email_replacements`.
 Runs automatically when `verify` finds a dead address and when `inbox` (or the
 "Bounced" button) records a hard bounce; `outreach replace-dead-emails` sweeps
 the whole table.
+
+`recheck_no_mx` undoes swaps made on a wrong "no mail server" result: older
+versions read a DNS timeout, or a domain with an address record but no MX, as
+`no_mx`. It runs at the start of `verify` and `replace-dead-emails` (DNS only).
 """
 
 from __future__ import annotations
@@ -92,8 +96,81 @@ def log_changes(changes: list[dict], *, dry_run: bool = False) -> None:
         log.info(f"  ↺  {c['name']}: {c['old']} [{c['reason']}] {verb} {target}")
 
 
+def _source_of(conn: sqlite3.Connection, lead: sqlite3.Row, email: str) -> str:
+    if lead["website"] and email in candidate_emails(conn, lead["website"]):
+        return "website"
+    fb_id = (lead["restaurant_id"] or "").strip()
+    if fb_id and conn.execute("SELECT 1 FROM fb_attempts WHERE fb_id = ? AND lower(email) = ?",
+                              (fb_id, email)).fetchone():
+        return "facebook"
+    return "legacy"
+
+
+def recheck_no_mx(conn: sqlite3.Connection, *, dry_run: bool = False) -> dict:
+    """Look up again, in DNS only (nothing connects to their mail servers), every address
+    marked `no_mx`. One whose domain receives mail after all loses that result (it is
+    unverified again, not "valid") and goes back on the leads it was taken from, unless
+    the address they were switched to has already been emailed or the lead was changed
+    by hand since. Dead domains, and ones whose lookup fails, are left as they are."""
+    from outreach.mailer import verify
+    rows = conn.execute("SELECT email FROM email_verifications WHERE status = 'no_mx' ORDER BY email").fetchall()
+    counts = {"checked": len(rows), "alive": 0, "restored": 0, "kept": 0}
+    if not rows:
+        return counts
+    log.info(f"Re-checking {len(rows)} address(es) marked “no mail server” (DNS only)…")
+    verify._mx_cache.clear()
+    contacted = {e for (e,) in conn.execute(db.CONTACTED_EMAILS_SQL)}
+    for (email,) in rows:
+        status, hosts, _ = verify.mail_hosts(email.split("@", 1)[1])
+        if status != "ok":
+            continue
+        counts["alive"] += 1
+        log.info(f"  ✓  {email} receives mail after all ({hosts[0]})")
+        if dry_run:
+            continue
+        with db.transaction(conn):
+            conn.execute("DELETE FROM email_verifications WHERE email = ? AND status = 'no_mx'", (email,))
+            if db.bad_reason(conn, email):          # bounced or suppressed: still unusable
+                continue
+            done: set[int] = set()
+            for rep in conn.execute("SELECT * FROM email_replacements WHERE old_email = ? AND reason = 'no_mx' "
+                                    "ORDER BY id DESC", (email,)).fetchall():
+                if rep["restaurant_id"] in done:
+                    continue
+                done.add(rep["restaurant_id"])
+                lead = db.get_restaurant(conn, rep["restaurant_id"])
+                if not lead or lead["email"] == email:
+                    continue
+                if lead["email"] != rep["new_email"] or lead["email"] in contacted:
+                    counts["kept"] += 1
+                    why = "already emailed there" if lead["email"] in contacted else "changed since"
+                    log.info(f"     {lead['name']}: keeps {lead['email']} ({why})")
+                    continue
+                source = _source_of(conn, lead, email)
+                db.set_email(conn, lead["id"], email, source)
+                note = (f"Address changed: {email} restored; an earlier check wrongly said its domain had "
+                        "no mail server. Check it before approving.")
+                for draft in conn.execute(
+                        "SELECT id, flags FROM drafts WHERE restaurant_id = ? AND kind = 'initial' AND email = ? "
+                        "AND status IN ('draft', 'approved')", (lead["id"], email)).fetchall():
+                    flags = [note] + [f for f in json.loads(draft["flags"] or "[]")
+                                      if not f.startswith("Address changed:")]
+                    conn.execute("UPDATE drafts SET status = 'draft', flags = ?, updated_at = ? WHERE id = ?",
+                                 (json.dumps(flags), db.now(), draft["id"]))
+                conn.execute("INSERT INTO email_replacements (restaurant_id, old_email, new_email, new_source, "
+                             "reason, created_at) VALUES (?, ?, ?, ?, 'no_mx re-check', ?)",
+                             (lead["id"], lead["email"], email, source, db.now()))
+                counts["restored"] += 1
+                log.info(f"     ↺ {lead['name']}: {lead['email'] or 'no email'} → {email}")
+    log.info(f"{counts['alive']} of {len(rows)} receive mail after all"
+             + ("" if dry_run else f"; put back on {counts['restored']} lead(s), {counts['kept']} kept their new address")
+             + ("  [dry run: nothing changed]" if dry_run else "."))
+    return counts
+
+
 def run(conn: sqlite3.Connection, *, dry_run: bool = False) -> list[dict]:
-    """Replace every dead address still on a lead."""
+    """Replace every dead address still on a lead (after re-checking `no_mx` ones in DNS)."""
+    recheck_no_mx(conn, dry_run=dry_run)
     emails = dead_in_use(conn)
     log.info(f"{len(emails)} dead address(es) still on leads.")
     changes: list[dict] = []

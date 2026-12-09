@@ -137,7 +137,8 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
             [LIMIT, Option("retry_errors", "Retry previous errors", "bool"), NO_RESCORE]),
     JobKind("replace-dead", "Replace dead emails", ["replace-dead-emails"],
             "Leads whose address is invalid, has no mail server or bounced get another address found for "
-            "them (website, then Facebook), or have it cleared. Their drafts go back to review.",
+            "them (website, then Facebook), or have it cleared. Their drafts go back to review. First, addresses "
+            "marked “no mail server” are looked up again in DNS and put back if they receive mail after all.",
             [Option("dry_run", "Dry run (show what would change)", "bool"), NO_RESCORE]),
     JobKind("companies-house", "Companies House lookup", ["companies-house"],
             "Tier A/B leads with an email and an unknown business type: is it a company (so PECR allows "

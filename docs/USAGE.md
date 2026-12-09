@@ -132,6 +132,14 @@ verified before this existed). It also happens on its own after `verify`,
 `inbox` and the lead page's **Bounced** button. Web: Jobs → Replace dead emails.
 Scrapers never give a lead a dead or suppressed address.
 
+First it looks up every `no_mx` address again in DNS (no connection to their mail
+servers, so it's safe while your IP is listed); `verify` does the same before it starts.
+Older versions marked a domain `no_mx` on a DNS timeout, or when it had no MX record but
+an ordinary address record (mail is still delivered there). An address that receives mail
+after all loses its `no_mx` result (it counts as unverified again) and goes back on the
+leads it was taken from, with their drafts back in review. A lead keeps its new address
+if that one has already been emailed, or if someone changed it by hand since.
+
 ### `outreach companies-house [--limit N] [--city C] [--recheck]`
 
 Looks up tier A/B leads that have an email and an unknown business type (best first,

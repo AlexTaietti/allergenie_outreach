@@ -167,6 +167,7 @@ def status_counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def run(conn: sqlite3.Connection, *, limit: int | None = None, retry_errors: bool = False) -> dict:
+    replacements.recheck_no_mx(conn)   # clear wrong "no mail server" results first (DNS only)
     emails = select_targets(conn, retry_errors=retry_errors, limit=limit)
     log.info("=" * 60)
     log.info("  Email Verifier")
@@ -203,3 +204,4 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, retry_errors: boo
             log.info(f"  {s:10s}: {counts[s]}")
     log.info("=" * 60)
     return counts
+
