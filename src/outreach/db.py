@@ -291,7 +291,7 @@ STATE_SQL = """CASE
   WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.kind = 'followup' AND d.status = 'sent')
        THEN 'followed_up'
   WHEN EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status = 'sent')
-       OR (r.email != '' AND r.email IN (SELECT email FROM email_sends WHERE status = 'sent'))
+       OR (r.email != '' AND r.email IN (SELECT email FROM email_sends WHERE status = 'sent' AND attempts > 0))
        THEN 'sent'
   WHEN r.manual_status = 'exclude' OR (r.disqualified != '' AND r.manual_status != 'include')
        THEN 'disqualified'
@@ -307,6 +307,14 @@ STATES = ("new", "scored", "email_found", "drafted", "approved", "sent", "follow
 # Addresses that can't receive mail: the verifier found no such mailbox (invalid) or no
 # mail server for the domain (no_mx), or a send to it hard-bounced. Never drafted,
 # approved or sent to; replacements.py swaps them for another address.
+# An address actually emailed (by this app, or the old scripts). A row with attempts = 0
+# only holds an outcome (Replied/Bounced/Opted out marked by hand, or read from the
+# inbox) for an address that was never emailed: it must not count as a send.
+SENT_EMAILS_SQL = "SELECT email FROM email_sends WHERE status = 'sent' AND attempts > 0"
+# Contact happened: a real send, or a reply or opt-out recorded for the address.
+CONTACTED_EMAILS_SQL = (SENT_EMAILS_SQL + " UNION SELECT email FROM email_sends "
+                        "WHERE outcome IN ('replied', 'unsubscribed')")
+
 DEAD_STATUSES = ("invalid", "no_mx")
 # Verified, but existence couldn't be confirmed either way: allowed, with a warning in review.
 UNCONFIRMED_STATUSES = ("catch_all", "error")
@@ -450,10 +458,15 @@ def set_email(conn: sqlite3.Connection, restaurant_pk: int, email: str, source: 
     return retarget_drafts(conn, restaurant_pk, email)
 
 
-def retarget_drafts(conn: sqlite3.Connection, restaurant_pk: int, email: str) -> int:
+def retarget_drafts(conn: sqlite3.Connection, restaurant_pk: int, email: str, *, unapprove_note: str = "") -> int:
     """Point a lead's unsent first-email drafts at its (new) address. A draft that was
     blocked or failed because of the old address goes back to review. Follow-ups keep
-    their address: they reply in the original thread."""
+    their address: they reply in the original thread. With `unapprove_note`, approved
+    drafts go back to review too, and every draft in review shows the note."""
+    if unapprove_note:
+        conn.execute("UPDATE drafts SET status = 'draft', error = ?, updated_at = ? "
+                     "WHERE restaurant_id = ? AND kind = 'initial' AND status IN ('draft', 'approved')",
+                     (unapprove_note, now(), restaurant_pk))
     cur = conn.execute(
         "UPDATE drafts SET email = ?, updated_at = ?, "
         "status = CASE WHEN status IN ('blocked', 'failed') THEN 'draft' ELSE status END, "
@@ -532,7 +545,9 @@ def record_send(conn: sqlite3.Connection, email: str, ok: bool, error: str = "")
 
 
 def record_outcome(conn: sqlite3.Connection, email: str, outcome: str) -> None:
-    """replied / bounced / unsubscribed. Unsubscribes (and hard bounces) are suppressed for good."""
+    """replied / bounced / unsubscribed. Unsubscribes (and hard bounces) are suppressed for good.
+    For an address never emailed the row gets attempts = 0, so it isn't counted as a send
+    (the table only allows status 'sent'/'failed'; see SENT_EMAILS_SQL)."""
     if outcome not in OUTCOMES:
         raise ValueError(outcome)
     email = norm_email(email)
@@ -655,7 +670,7 @@ def pipeline_stats(conn: sqlite3.Connection) -> dict:
         "unique_emails": q("SELECT COUNT(DISTINCT email) FROM restaurants WHERE email != ''"),
         "websites_crawled": q("SELECT COUNT(*) FROM website_attempts"),
         "fb_visited": q("SELECT COUNT(*) FROM fb_attempts"),
-        "sent": q("SELECT COUNT(*) FROM email_sends WHERE status = 'sent'"),
+        "sent": q("SELECT COUNT(*) FROM email_sends WHERE status = 'sent' AND attempts > 0"),
         "sent_by_app": q("SELECT COUNT(DISTINCT email) FROM drafts WHERE status = 'sent' AND kind != 'form' AND email != ''"),
         "failed": q("SELECT COUNT(*) FROM email_sends WHERE status = 'failed'"),
         "suppressed": q("SELECT COUNT(*) FROM suppressions"),

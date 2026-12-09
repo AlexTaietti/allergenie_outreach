@@ -9,9 +9,9 @@
   * pauses entirely if hard bounces exceed ~2.5% of sends
   * follow-ups go in the same thread (Re: subject, In-Reply-To/References), only
     after the configured number of days and only if there's been no reply/bounce/opt-out
-  * re-checks every draft right before sending: suppressed, opted out, bounced,
-    already emailed, do-not-contact, disqualified since, or a sole trader/partnership
-    (PECR) → blocked instead of sent
+  * re-checks every draft right before sending: suppressed, opted out, bounced, dead
+    address, no longer the lead's address, already emailed, do-not-contact,
+    disqualified since, or a sole trader/partnership (PECR) → blocked instead of sent
 Every send is logged with a timestamp in `drafts` and `email_sends`.
 """
 
@@ -109,7 +109,11 @@ def problem_with(conn: sqlite3.Connection, draft: sqlite3.Row, cfg: AppConfig,
             "SELECT 1 FROM restaurants WHERE email = ? AND do_not_contact = 1", (email,)).fetchone():
         return "marked do not contact"
     if draft["kind"] == "initial":
-        if conn.execute("SELECT 1 FROM email_sends WHERE email = ? AND status = 'sent'", (email,)).fetchone():
+        if email != lead["email"]:
+            # The lead's address changed (e.g. qualify removed it as junk) after this was approved.
+            return (f"no longer the lead's address (now {lead['email']})" if lead["email"]
+                    else "the lead has no address now")
+        if conn.execute(f"SELECT 1 FROM ({db.SENT_EMAILS_SQL}) WHERE email = ?", (email,)).fetchone():
             return "already emailed"
         if lead["manual_status"] == "exclude" or (lead["disqualified"] and lead["manual_status"] != "include"):
             return f"disqualified: {lead['disqualified'] or 'excluded by hand'}"

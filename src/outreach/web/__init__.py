@@ -251,7 +251,10 @@ def create_app(settings: Settings | None = None) -> Flask:
         one = lambda sql, *a: conn.execute(sql, a).fetchone()  # noqa: E731
         ctx = {
             "r": r,
-            "send": one("SELECT * FROM email_sends WHERE email = ?", email) if email else None,
+            # An outcome-only row (attempts = 0) has no send: show its outcome, not "sent".
+            "send": one("SELECT email, CASE WHEN attempts > 0 THEN status ELSE '' END AS status, attempts, "
+                        "last_error, CASE WHEN attempts > 0 THEN updated_at ELSE '' END AS updated_at, outcome, "
+                        "outcome_at FROM email_sends WHERE email = ?", email) if email else None,
             "verification": one("SELECT * FROM email_verifications WHERE email = ?", email) if email else None,
             "suppressed": one("SELECT * FROM suppressions WHERE email = ?", email) if email else None,
             "shared": conn.execute("SELECT id, name, city FROM restaurants WHERE email = ? AND id != ? LIMIT 50",
@@ -474,7 +477,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             notes.append(f"Check {email}: {problem}.")
         if conn.execute("SELECT 1 FROM suppressions WHERE email = ?", (email,)).fetchone():
             notes.append(f"{email} is suppressed — it won't be sent.")
-        if conn.execute("SELECT 1 FROM email_sends WHERE email = ? AND status = 'sent'", (email,)).fetchone():
+        if conn.execute(f"SELECT 1 FROM ({db.SENT_EMAILS_SQL}) WHERE email = ?", (email,)).fetchone():
             notes.append(f"{email} has already been emailed — it won't be sent again.")
         others = conn.execute("SELECT name FROM restaurants WHERE email = ? AND id != ? LIMIT 3",
                               (email, restaurant_pk)).fetchall()
@@ -516,7 +519,8 @@ def create_app(settings: Settings | None = None) -> Flask:
         base = f"""
             SELECT r.email, COUNT(*) AS restaurants, MIN(r.id) AS first_id, MIN(r.name) AS name,
                    GROUP_CONCAT(DISTINCT r.email_source) AS sources, MAX(r.do_not_contact) AS dnc,
-                   s.status AS send_status, s.updated_at AS sent_at, s.outcome AS outcome,
+                   CASE WHEN s.attempts > 0 THEN s.status END AS send_status,
+                   CASE WHEN s.attempts > 0 THEN s.updated_at END AS sent_at, s.outcome AS outcome,
                    v.status AS verification, (sp.email IS NOT NULL) AS suppressed
             FROM restaurants r
             LEFT JOIN email_sends s ON s.email = r.email

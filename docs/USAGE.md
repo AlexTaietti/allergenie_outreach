@@ -7,9 +7,10 @@ terminal and to `data/logs/<command>.log`.
 Global options (before the command): `--db PATH` (default `data/outreach.db`, or
 `$OUTREACH_DB`), `-v` / `--verbose`.
 
-Typical order: `scrape foodyas` → `scrape websites` → `scrape facebook` →
+Typical order: `scrape foodyas` → `qualify` → `scrape websites` → `scrape facebook` →
 `qualify` → `draft` → review in the web UI → `send` → `inbox`. Re-run `qualify`
-after any scrape or import.
+after any scrape or import. The website and Facebook scrapers visit the
+best-scoring qualifying leads first, so run `qualify` before them.
 
 ---
 
@@ -65,7 +66,9 @@ down).
 ### `outreach scrape facebook`
 
 Reads the email from each lead's Facebook About page in a real browser. Needs
-`pip install -e '.[browser]'` and `playwright install chromium`.
+`pip install -e '.[browser]'` and `playwright install chromium`. Pages are
+visited best lead first (highest score, qualifying leads only), because each run
+only gets about 40 page loads.
 
 Logged out, Facebook shows a login wall after roughly 45–50 page loads, so runs
 default to 40 pages at a slow, jittered pace. "This page isn't available at the
@@ -223,8 +226,11 @@ working days, at most `daily_limit` a day, spacing emails `min_gap_minutes`–
 `max_gap_minutes` apart, so leave the run going. It pauses if hard bounces
 exceed `max_bounce_rate`. Follow-ups thread onto the first email (`Re:`,
 `In-Reply-To`, `References`). Each draft is re-checked just before sending:
-suppressed, opted out, bounced, dead address (`invalid` / `no_mx`), already
-emailed, do-not-contact, disqualified since, or a sole trader/partnership → blocked.
+suppressed, opted out, bounced, dead address (`invalid` / `no_mx`), no longer the
+lead's address (e.g. `qualify` removed it as junk), already emailed,
+do-not-contact, disqualified since, or a sole trader/partnership → blocked. When
+`qualify` removes an address, that lead's first-email drafts lose it and approved
+ones go back to review with a note.
 
 | Flag | Description |
 |------|-------------|
@@ -244,7 +250,10 @@ Reads the mailbox over IMAP, read-only (nothing is marked as read). A hard bounc
 another address found for it (see `verify`), so it can be drafted again. A reply to one of our emails
 is recorded as **replied**. A reply asking to stop ("unsubscribe", "remove me",
 "not interested"…) is recorded as **unsubscribed** and suppressed immediately.
-Auto-replies and soft bounces are ignored. The first run looks back `--days`
+Auto-replies and soft bounces are ignored, and so are bounces for mail this app
+never sent. Marking Replied, Bounced or Opted out on a lead that was never emailed
+records the outcome without counting it as a send (a reply still counts as contact
+with that business; a bounce doesn't). The first run looks back `--days`
 (default 30); after that it reads only new messages.
 
 ---

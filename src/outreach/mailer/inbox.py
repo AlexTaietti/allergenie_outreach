@@ -107,11 +107,14 @@ def classify(msg: Message, message_ids: dict[str, str], contacted: set[str]) -> 
 def process(conn: sqlite3.Connection, messages: list[Message]) -> dict:
     message_ids = {mid: e for mid, e in conn.execute(
         "SELECT message_id, email FROM drafts WHERE message_id != ''")}
-    contacted = {e for (e,) in conn.execute("SELECT email FROM email_sends WHERE status = 'sent'")}
+    contacted = {e for (e,) in conn.execute(db.SENT_EMAILS_SQL)}
+    ours = contacted | set(message_ids.values())
     counts: dict[str, int] = {}
     with db.transaction(conn):
         for msg in messages:
             kind, address = classify(msg, message_ids, contacted)
+            if kind == "bounced" and address not in ours:
+                kind = "bounce_other"   # a bounce for mail this app never sent: not our business
             if kind in ("replied", "unsubscribed", "bounced") and address:
                 current = conn.execute("SELECT outcome FROM email_sends WHERE email = ?", (address,)).fetchone()
                 # An opt-out or bounce always wins over an earlier "replied".

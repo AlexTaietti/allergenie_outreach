@@ -339,14 +339,16 @@ def select_targets(conn: sqlite3.Connection, *, city: str | None = None,
                    retry_failed: bool = False, limit: int | None = None) -> list[sqlite3.Row]:
     attempted = ("SELECT fb_id FROM fb_attempts WHERE email != ''" if retry_failed
                  else "SELECT fb_id FROM fb_attempts")
-    sql = (f"SELECT id, name, restaurant_id FROM restaurants "
-           f"WHERE restaurant_id != '' AND email = '' AND detail_scraped_at IS NOT NULL "
+    # Facebook allows only ~40 page loads a run, so spend them on the best leads:
+    # qualifying ones only, highest score first (run `qualify` before this).
+    sql = (f"SELECT id, name, restaurant_id FROM restaurants r "
+           f"WHERE restaurant_id != '' AND email = '' AND detail_scraped_at IS NOT NULL AND {db.QUALIFIES_SQL} "
            f"AND restaurant_id NOT IN ({attempted})")
     params: list = []
     if city:
         sql += " AND city = ? COLLATE NOCASE"
         params.append(city)
-    sql += " ORDER BY id"
+    sql += " ORDER BY COALESCE(final_score, -99) DESC, id"
     if limit:
         sql += " LIMIT ?"
         params.append(limit)

@@ -444,6 +444,7 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
 
     # 2. Clear junk emails (a person's manual choice is only flagged).
     cleared = 0
+    removed: dict[int, str] = {}   # row id → why its address was removed (its drafts follow)
     for r in rows:
         problem = text.email_problem(r["email"]) if r["email"] else ""
         if problem:
@@ -451,6 +452,7 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
                 r["flags"].append(f"check address: {problem}")
             else:
                 r["flags"].append(f"removed {r['email']} ({problem})")
+                removed[r["id"]] = f"{r['email']} was removed ({problem})"
                 r["email"], r["email_source"] = "", ""
                 cleared += 1
 
@@ -471,6 +473,7 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             for g in group:
                 if g["email_source"] != "manual":
                     g["flags"].append(f"removed {g['email']} (shared by {len(group)} unrelated businesses)")
+                    removed[g["id"]] = f"{g['email']} was removed (shared by {len(group)} unrelated businesses)"
                     g["email"], g["email_source"] = "", ""
                     cleared += 1
 
@@ -482,7 +485,7 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             names_per_email[r["email"]].add(r["normalised_name"])
 
     # 4. Already contacted: by address, by non-free domain, by normalised name.
-    sent_emails = {e for (e,) in conn.execute("SELECT email FROM email_sends WHERE status = 'sent'")}
+    sent_emails = {e for (e,) in conn.execute(db.CONTACTED_EMAILS_SQL)}
     sent_emails |= {e for (e,) in conn.execute("SELECT email FROM drafts WHERE status = 'sent' AND email != ''")}
     contacted_ids = {i for (i,) in conn.execute("SELECT DISTINCT restaurant_id FROM drafts WHERE status = 'sent'")}
     sent_domains = {text.email_domain(e) for e in sent_emails if e and not text.is_free_email(e)}
@@ -545,6 +548,11 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             "UPDATE restaurants SET normalised_name = ?, email = ?, email_source = ?, business_type = ?, "
             "disqualified = ?, fit_score = ?, web_score = ?, social_score = ?, final_score = ?, fit_tier = ?, "
             "fit_reasons = ?, flags = ?, segment = ?, scored_at = ? WHERE id = ?", updates)
+        # Drafts follow a removed address: unsent first emails lose it and approved
+        # ones go back to review, so nothing goes to an address judged junk.
+        for rid, why in removed.items():
+            if rid in target_ids:
+                db.retarget_drafts(conn, rid, "", unapprove_note=f"{why}. Add the right address before approving.")
     counts["emails_cleared"] = cleared
     if ids:
         return dict(counts)

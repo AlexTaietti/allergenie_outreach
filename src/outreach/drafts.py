@@ -359,7 +359,8 @@ def eligible_leads(conn: sqlite3.Connection, *, limit: int | None = None, min_ti
            f"AND r.fit_tier IN ({','.join('?' * len(tiers))}) "
            "AND r.email NOT IN (SELECT email FROM suppressions) "
            f"AND r.email NOT IN ({db.DEAD_EMAILS_SQL}) "
-           "AND r.email NOT IN (SELECT email FROM email_sends WHERE status = 'sent') "
+           f"AND r.email NOT IN ({db.SENT_EMAILS_SQL}) "
+           "AND r.email NOT IN (SELECT email FROM email_sends WHERE outcome != '') "
            # A draft to an old, dead address doesn't count: the business can be emailed at its new one.
            "AND NOT EXISTS (SELECT 1 FROM drafts d WHERE (d.restaurant_id = r.id OR d.email = r.email) "
            f"                AND d.status != 'rejected' AND (d.email = r.email OR d.email NOT IN ({db.DEAD_EMAILS_SQL}))) "

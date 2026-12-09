@@ -14,7 +14,7 @@ EXPORT_FIELDS = db.RESTAURANT_FIELDS + [
     "social_status", "last_post", "notes", "do_not_contact", "send_status", "outcome", "verification"]
 
 EXPORT_SELECT = """
-SELECT r.*, COALESCE(s.status, '') AS send_status, COALESCE(s.outcome, '') AS outcome,
+SELECT r.*, CASE WHEN s.attempts > 0 THEN s.status ELSE '' END AS send_status, COALESCE(s.outcome, '') AS outcome,
        COALESCE(v.status, '') AS verification
 FROM restaurants r
 LEFT JOIN email_sends s ON s.email = r.email AND r.email != ''
