@@ -31,6 +31,13 @@ def smtp_config(settings):
 
 
 @pytest.fixture(autouse=True)
+def no_network_probe(monkeypatch):
+    """The crawler's connection check: offline in tests unless a test says otherwise."""
+    from outreach.scrapers import website
+    monkeypatch.setattr(website, "network_ok", lambda: "")
+
+
+@pytest.fixture(autouse=True)
 def no_dns(monkeypatch):
     """Tests never touch real DNS: every domain receives mail unless a test says otherwise."""
     from outreach.mailer import verify

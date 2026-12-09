@@ -52,8 +52,11 @@ retail-only, third-party kitchen, an existing allergen filter, closure notices).
 Social and ordering links (Facebook, Linktree, Deliveroo, Uber Eats, Just Eat,
 OpenTable, Etsy, Wix editor links, youtu.be…) are never crawled. Best leads go
 first. A website shared by several listings is crawled once. If 10 sites in a
-row are unreachable, it stops without recording them (your network is probably
-down).
+row are unreachable, it checks your own connection by trying google.com, bbc.co.uk
+and cloudflare.com. If one of them answers, those sites really are gone (lapsed
+domains often come in runs): they're recorded as `site unreachable` and the crawl
+carries on. If none answers, your connection is down, so it stops without
+recording them.
 
 | Flag | Default | Description |
 |------|---------|-------------|

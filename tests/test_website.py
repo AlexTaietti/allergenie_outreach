@@ -115,6 +115,20 @@ def test_network_outage_does_not_write_off_sites(conn, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM website_attempts").fetchone()[0] == 0
 
 
+def test_runs_of_dead_sites_are_recorded_when_the_connection_works(conn, monkeypatch):
+    for n in range(25):
+        add_restaurant(conn, n, website=f"https://site{n}.co.uk")
+
+    def crawl(site, *a, **k):   # site0–21 lapsed, the last three are up
+        n = int(site.split("site")[1].split(".")[0])
+        return result(f"info@site{n}.co.uk") if n >= 22 else result(status="site unreachable (ConnectionError)")
+    monkeypatch.setattr(website, "crawl", crawl)
+    monkeypatch.setattr(website, "network_ok", lambda: "https://www.google.com/")
+    assert website.run(conn, workers=1) == {"checked": 25, "with_email": 3}
+    assert conn.execute("SELECT COUNT(*) FROM website_attempts WHERE status LIKE 'site unreachable%'"
+                        ).fetchone()[0] == 22
+
+
 def test_isolated_dead_sites_are_recorded(conn, monkeypatch):
     for n in range(3):
         add_restaurant(conn, n, website=f"https://site{n}.co.uk")

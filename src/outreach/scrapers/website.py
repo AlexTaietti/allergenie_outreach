@@ -51,9 +51,13 @@ ROBOTS_MAX_BYTES = 200_000
 EXTRA_PAGES = 3
 PAGE_DELAY = 0.5
 DEFAULT_WORKERS = 8
-# This many unreachable sites in a row means our connection is down, not the
-# sites: stop without recording them, so they aren't written off as "no email".
+# After this many unreachable sites in a row, check our own connection: if it's down,
+# stop without recording them (so they aren't written off); if it works, the sites
+# really are gone (lapsed domains come in runs), so record them and carry on.
 MAX_CONSECUTIVE_UNREACHABLE = 10
+# Big, always-up sites: reaching any one of them means the connection works.
+PROBE_URLS = ("https://www.google.com/", "https://www.bbc.co.uk/", "https://www.cloudflare.com/")
+PROBE_TIMEOUT = 10
 
 HEADERS = {"User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.8", "Accept-Language": "en-GB,en;q=0.8"}
 
@@ -99,6 +103,17 @@ def fetch(url: str, session: requests.Session) -> tuple[str, str]:
             return r.url, ""
         raw = _read(r, MAX_BYTES, time.monotonic() + PAGE_DEADLINE)
         return r.url, raw.decode(r.encoding or "utf-8", "replace")
+
+
+def network_ok() -> str:
+    """The first probe site that answers (any HTTP status), or '' if none does."""
+    for url in PROBE_URLS:
+        try:
+            requests.head(url, timeout=PROBE_TIMEOUT, headers=HEADERS, allow_redirects=False).close()
+            return url
+        except requests.RequestException:
+            continue
+    return ""
 
 
 def allowed(url: str, session: requests.Session) -> bool:
@@ -396,6 +411,13 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, extra_pages: int 
     class NetworkDown(Exception):
         pass
 
+    def record_unreachable() -> None:  # the network is fine — those sites really are down
+        nonlocal checked
+        for t, r in unreachable:
+            apply_result(conn, t["website"], r)
+        checked += len(unreachable)
+        unreachable.clear()
+
     def handle(n: int, target: dict, result: dict) -> None:
         nonlocal checked, with_email
         label = f"[{n}/{len(targets)}] {target['name']}  ({target['site']})"
@@ -403,12 +425,15 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, extra_pages: int 
             unreachable.append((target, result))
             log.info(f"{label}  ✗ {result['status']}")
             if len(unreachable) >= MAX_CONSECUTIVE_UNREACHABLE:
-                raise NetworkDown()
+                reached = network_ok()
+                if not reached:
+                    raise NetworkDown()
+                log.info(f"  {len(unreachable)} sites in a row unreachable, but the connection works "
+                         f"({reached} answered): those sites are gone. Recording them and carrying on.")
+                record_unreachable()
             return
-        for t, r in unreachable:  # the network is fine — those sites really are down
-            apply_result(conn, t["website"], r)
-        checked += len(unreachable) + 1
-        unreachable.clear()
+        record_unreachable()
+        checked += 1
         if result["best"]:
             with_email += 1
             extra = f"  (+{len(result['emails']) - 1} more)" if len(result["emails"]) > 1 else ""
@@ -447,12 +472,11 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, extra_pages: int 
     except (KeyboardInterrupt, Stopped):
         log.warning("\n⚠  Interrupted — progress so far is saved.")
     except NetworkDown:
-        log.error(f"\n⚠  {MAX_CONSECUTIVE_UNREACHABLE} sites in a row were unreachable — is the network "
-                  "down? Stopping; those sites were not marked as crawled.")
+        log.error(f"\n⚠  {MAX_CONSECUTIVE_UNREACHABLE} sites in a row were unreachable, and so were "
+                  f"{', '.join(PROBE_URLS)}: your connection looks down. Stopping; those sites were not "
+                  "marked as crawled.")
         unreachable.clear()
-    for t, r in unreachable:  # a short unreachable streak at the very end
-        apply_result(conn, t["website"], r)
-        checked += 1
+    record_unreachable()  # a short unreachable streak at the very end
 
     log.info("=" * 60)
     log.info(f"  Sites with email : {with_email} / {checked} checked")
