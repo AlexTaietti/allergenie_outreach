@@ -131,45 +131,75 @@ def test_crawlers_never_write_a_known_bad_address(conn):
 
 
 class FakeVerifySMTP:
-    class sock:
-        @staticmethod
-        def getsockname():
-            return ("192.0.2.7", 51234)
-
-    def __init__(self, mail_code=250, rcpt_code=550):
-        self.mail_code, self.rcpt_code = mail_code, rcpt_code
+    def __init__(self, mail_code=250, rcpt_code=550, hang_up_at=None):
+        self.mail_code, self.rcpt_code, self.hang_up_at = mail_code, rcpt_code, hang_up_at
         self.rcpts, self.helo, self.sender = [], None, None
+
+    def _maybe_hang_up(self, step):
+        if self.hang_up_at == step:
+            raise verify.smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
 
     def connect(self, host, port):
         pass
 
     def ehlo(self, name):
+        self._maybe_hang_up("ehlo")
         self.helo = name
 
     def mail(self, sender):
+        self._maybe_hang_up("mail")
         self.sender = sender
         return self.mail_code, b"sender refused" if self.mail_code != 250 else b"ok"
 
     def rcpt(self, addr):
+        self._maybe_hang_up("rcpt" if not self.rcpts else "fake_rcpt")
         self.rcpts.append(addr)
         return self.rcpt_code, b"no such user"
 
     def quit(self):
         pass
 
+    def close(self):
+        pass
 
-def test_verify_uses_null_sender_and_real_helo(monkeypatch):
+
+def use_fake(monkeypatch, **kw):
     monkeypatch.setattr(verify, "get_mx_hosts", lambda domain: ["mx.test"])
-    fake = FakeVerifySMTP(rcpt_code=250)
+    fake = FakeVerifySMTP(**kw)
     monkeypatch.setattr(verify.smtplib, "SMTP", lambda timeout: fake)
-    monkeypatch.setattr(verify.socket, "getfqdn", lambda: "mymac.local")
+    return fake
+
+
+def test_verify_uses_null_sender_and_a_fixed_helo_name(monkeypatch):
+    fake = use_fake(monkeypatch, rcpt_code=250)
     verify.verify_email("someone@venue.co.uk")
     assert fake.sender == "" and verify.smtplib.quoteaddr(fake.sender) == "<>"   # MAIL FROM:<>
-    assert fake.helo == "[192.0.2.7]"                                           # not a made-up name
-    monkeypatch.setattr(verify.socket, "getfqdn", lambda: "box1.example.net.")
-    assert verify.helo_name("192.0.2.7") == "box1.example.net"
-    monkeypatch.setattr(verify.socket, "getfqdn", lambda: "localhost")
-    assert verify.helo_name("2001:db8::1") == "[IPv6:2001:db8::1]"
+    assert fake.helo == "verify.local"                                         # not this machine's name
+
+
+def test_verify_says_where_a_server_hung_up(monkeypatch):
+    use_fake(monkeypatch, hang_up_at="ehlo")
+    status, detail = verify.verify_email("someone@venue.co.uk")
+    assert status == "error" and detail.startswith("mx.test disconnected at EHLO")
+    use_fake(monkeypatch, hang_up_at="mail")
+    assert "disconnected at MAIL FROM" in verify.verify_email("someone@venue.co.uk")[1]
+    # A verdict given before the hang-up still counts.
+    use_fake(monkeypatch, rcpt_code=550, hang_up_at="fake_rcpt")
+    assert verify.verify_email("someone@venue.co.uk")[0] == "invalid"
+    use_fake(monkeypatch, rcpt_code=250, hang_up_at="fake_rcpt")
+    assert verify.verify_email("someone@venue.co.uk")[0] == "catch_all"        # can't tell: allowed, with a warning
+
+
+def test_verify_reports_a_refused_greeting(monkeypatch):
+    def refuse(timeout):
+        fake = FakeVerifySMTP()
+        def connect(host, port):
+            raise verify.smtplib.SMTPConnectError(554, b"Your IP is listed")
+        fake.connect = connect
+        return fake
+    monkeypatch.setattr(verify, "get_mx_hosts", lambda domain: ["mx.test"])
+    monkeypatch.setattr(verify.smtplib, "SMTP", refuse)
+    assert verify.verify_email("someone@venue.co.uk") == ("error", "mx.test refused at connect 554: Your IP is listed")
 
 
 def test_verify_checks_mail_from(monkeypatch):

@@ -89,8 +89,10 @@ MX lookup plus SMTP `RCPT TO` check for every unverified address. Sends nothing.
 Results: `valid`, `invalid`, `catch_all`, `no_mx`, `error`. Options: `--limit N`,
 `--retry-errors`, `--status`. Port 25 is blocked on many home ISPs. The check uses
 the empty sender (`MAIL FROM:<>`), so servers that check the sender's domain don't
-reject it, and introduces itself with this machine's hostname (or IP address). If a
-server refuses the sender anyway, the result is `error` (retry later), never `invalid`.
+reject it, and introduces itself with a fixed name (`verify.local`), never your
+machine's. If a server refuses the sender anyway, the result is `error` (retry
+later), never `invalid`. When a server hangs up or refuses the connection, the
+result says at which step (e.g. "disconnected at EHLO", "refused at connect 554…").
 
 - **Dead** (`invalid`, `no_mx`, or a hard bounce): never drafted, approved or sent.
   Each lead using the address is switched straight away to the next usable address

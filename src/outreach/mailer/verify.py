@@ -14,8 +14,9 @@ a warning in the review queue.
 
 The check uses the empty sender (`MAIL FROM:<>`, the one bounce messages use,
 which servers must accept), so no domain of ours is involved and servers that
-check the sender's domain can't reject a made-up one. It introduces itself with
-this machine's real hostname, or its IP address if the hostname isn't public.
+check the sender's domain can't reject a made-up one. It introduces itself with a
+fixed name (HELO_NAME), never this machine's hostname or address. If a server
+hangs up, the result says at which step, so the cause can be told apart.
 
 Outbound port 25 is blocked on many home ISPs, which makes everything come
 back as `error`. Run from a server if that happens.
@@ -36,8 +37,8 @@ from outreach import db, replacements
 log = logging.getLogger("outreach.verify")
 
 SMTP_TIMEOUT = 10
-NULL_SENDER = ""   # smtplib sends it as MAIL FROM:<>
-_PRIVATE_SUFFIXES = (".local", ".localdomain", ".lan", ".home", ".internal", ".localhost", ".arpa")
+HELO_NAME = "verify.local"   # fixed on purpose: doesn't reveal this machine
+NULL_SENDER = ""             # smtplib sends it as MAIL FROM:<>
 DEFAULT_DELAY = 1.0
 STATUSES = ("valid", "invalid", "catch_all", "no_mx", "error")
 
@@ -61,13 +62,17 @@ def get_mx_hosts(domain: str) -> list[str]:
     return result
 
 
-def helo_name(local_ip: str) -> str:
-    """This machine's fully qualified hostname, or an address literal such as
-    [192.0.2.1] when it has no public-looking name (RFC 5321 allows either)."""
-    fqdn = socket.getfqdn().lower().rstrip(".")
-    if "." in fqdn and not fqdn.endswith(_PRIVATE_SUFFIXES):
-        return fqdn
-    return f"[IPv6:{local_ip}]" if ":" in local_ip else f"[{local_ip}]"
+def _verdict(mx: str, code: int, msg: str, fake_code: int | None) -> tuple[str, str]:
+    """Read the RCPT TO answers. fake_code None = the catch-all check didn't happen."""
+    if code == 250:
+        if fake_code is None:
+            return "catch_all", f"Accepted by {mx}; it hung up before the catch-all check"
+        if fake_code == 250:
+            return "catch_all", f"Server accepts all addresses ({mx})"
+        return "valid", f"Accepted by {mx}"
+    if 400 <= code < 500:
+        return "error", f"Temporary rejection {code}: {msg}"
+    return "invalid", f"Rejected {code}: {msg}"
 
 
 def verify_email(email: str) -> tuple[str, str]:
@@ -78,35 +83,43 @@ def verify_email(email: str) -> tuple[str, str]:
         return "no_mx", f"No MX records for {domain}"
 
     for mx in mx_hosts[:2]:  # top 2 MX servers
+        step, code, msg = "connect", None, ""
+        smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT)
         try:
-            smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT)
             smtp.connect(mx, 25)
-            smtp.ehlo(helo_name(smtp.sock.getsockname()[0]))
+            step = "EHLO"
+            smtp.ehlo(HELO_NAME)
+            step = "MAIL FROM"
             mail_code, mail_msg = smtp.mail(NULL_SENDER)
             if mail_code != 250:
                 # The server refused our sender, so RCPT TO answers would say nothing
                 # about the mailbox (and could wrongly read as "invalid").
-                smtp.quit()
                 return "error", f"{mx} refused MAIL FROM {mail_code}: {mail_msg.decode(errors='replace')}"
-            code, msg = smtp.rcpt(email)
-            msg = msg.decode(errors="replace")
+            step = "RCPT TO"
+            code, raw = smtp.rcpt(email)
+            msg = raw.decode(errors="replace")
+            step = "catch-all check"
             fake = "".join(random.choices(string.ascii_lowercase, k=12)) + f"@{domain}"
             fake_code, _ = smtp.rcpt(fake)
-            smtp.quit()
-
-            if code == 250:
-                if fake_code == 250:
-                    return "catch_all", f"Server accepts all addresses ({mx})"
-                return "valid", f"Accepted by {mx}"
-            if 400 <= code < 500:
-                return "error", f"Temporary rejection {code}: {msg}"
-            return "invalid", f"Rejected {code}: {msg}"
-        except smtplib.SMTPServerDisconnected:
-            return "error", f"Server {mx} disconnected"
-        except (socket.timeout, socket.gaierror, ConnectionRefusedError, OSError):
-            continue  # try next MX
+            return _verdict(mx, code, msg, fake_code)
+        except smtplib.SMTPServerDisconnected as exc:
+            if code is not None and not 400 <= code < 500:
+                return _verdict(mx, code, msg, None)   # it answered for the address, then hung up
+            return "error", f"{mx} disconnected at {step}: {exc}"
+        except smtplib.SMTPResponseException as exc:   # e.g. a 554 greeting: our IP is refused
+            reply = exc.smtp_error.decode(errors="replace") if isinstance(exc.smtp_error, bytes) else exc.smtp_error
+            return "error", f"{mx} refused at {step} {exc.smtp_code}: {reply}"
+        except (socket.timeout, socket.gaierror, ConnectionRefusedError, OSError) as exc:
+            if step != "connect":
+                return "error", f"{mx} {type(exc).__name__} at {step}: {exc}"
+            continue  # couldn't connect: try the next MX
         except Exception as exc:
-            return "error", f"{type(exc).__name__}: {exc}"
+            return "error", f"{type(exc).__name__} at {step}: {exc}"
+        finally:
+            try:
+                smtp.quit()
+            except Exception:  # noqa: BLE001 — already gone; nothing to tidy up
+                smtp.close()
     return "error", f"Could not connect to any MX for {domain}"
 
 
