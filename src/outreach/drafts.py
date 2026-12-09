@@ -22,6 +22,9 @@ Deliverability choices (see docs/USAGE.md):
     versions, so not every email shares the same 150 words. Version "a" of the full
     email is the playbook's exact text. Each lead's choice is deterministic (stable
     when a draft is regenerated) and recorded in drafts.variant, e.g. "short-b".
+  * two more splits (playbook Amendments, Dec 2026): the close offers a demo or a sample
+    with a few of the business's own dishes ("-sample"), and the subject is
+    "Allergen info for {name}" or "Allergen questions at {name}" ("-s2").
 
 Rules enforced by `lint()`: no price, no "free"/"free trial", at most one link, no
 images, no "keeps you compliant"/"required by law", only the 14 main allergen names
@@ -102,6 +105,8 @@ OPT_OUT = "If this isn't relevant for you, just let me know and I won't get in t
 SET_UP = "I'd be happy to set it up for you."
 CALL = "Would you be open to a quick 15-minute call?"
 DEMO_OFFER = "Would it be useful if I sent over a short demo?"
+SAMPLE_OFFER = "Would it be useful if I put together a sample with a few of your dishes, so you can see how it would look?"
+SUBJECTS = {"s1": "Allergen info for {name}", "s2": "Allergen questions at {name}"}
 
 LINE_ALLERGEN_DATA = ("As you already have allergen information for each dish, moving it onto Allergenie would "
                       "be quick, and guests could filter it instead of reading a chart.")
@@ -123,6 +128,10 @@ LINE_VEGAN = ("Being plant-based answers a lot of questions already, but gluten,
 FOLLOWUP = (
     "Just following up on my note below about Allergenie, the digital allergen menu. If it helps, I can set "
     "up a sample with a few of your dishes so you can see exactly how it would look for your guests.")
+# After a first email that already offered a sample: don't offer it as if it were new.
+FOLLOWUP_AFTER_SAMPLE = (
+    "Just following up on my note below about Allergenie, the digital allergen menu. I'm still happy to put "
+    "together a sample with a few of your dishes, so you can see exactly how it would look for your guests.")
 FOLLOWUP_DEMO = "You can also try a demo menu here: {url}"
 
 FORM_MAX_CHARS = 1400
@@ -155,8 +164,19 @@ def choose_variant(lead_id: int, cfg: AppConfig) -> tuple[str, str]:
     return length, versions[int(_unit(lead_id, "version") * len(versions))]
 
 
-def variant_name(length: str, version: str, link: bool) -> str:
-    return f"{length}-{version}" + ("-link" if link else "")
+def choose_close(lead_id: int, cfg: AppConfig) -> str:
+    """'sample' or 'demo': what the first email offers (stable per lead)."""
+    return "sample" if _unit(lead_id, "close") < cfg.drafts.sample_close_share else "demo"
+
+
+def choose_subject(lead_id: int, cfg: AppConfig) -> str:
+    """'s1' (the playbook's subject) or 's2' (stable per lead)."""
+    return "s2" if _unit(lead_id, "subject") < cfg.drafts.second_subject_share else "s1"
+
+
+def variant_name(length: str, version: str, link: bool, close: str = "demo", subject: str = "s1") -> str:
+    return (f"{length}-{version}" + ("-link" if link else "") + ("-sample" if close == "sample" else "")
+            + ("-s2" if subject == "s2" else ""))
 
 
 def tailored_lines(lead: dict, findings: dict, seg: segments.Segment, sites: int) -> list[str]:
@@ -201,23 +221,28 @@ def _segment(lead: dict) -> segments.Segment:
 
 
 def compose(lead: dict, cfg: AppConfig, *, findings: dict | None = None, sites: int = 1,
-            length: str | None = None, version: str | None = None, link: bool | None = None) -> Draft:
-    """A first email. length/version/link default to the lead's stable choice and the config."""
+            length: str | None = None, version: str | None = None, link: bool | None = None,
+            close: str | None = None, subject_line: str | None = None) -> Draft:
+    """A first email. length/version/link/close/subject default to the lead's stable
+    choice and the config. The sample close only applies to emails without the link."""
     findings = findings or {}
     seg = _segment(lead)
     hello, odd = greeting(lead)
+    lead_id = lead.get("id", 0)
     subject_name, _ = text.greeting_name(lead.get("name", ""), lead.get("city", ""))
-    subject = f"Allergen info for {subject_name or lead.get('name', '').strip()}"
-    auto_length, auto_version = choose_variant(lead.get("id", 0), cfg)
+    subject_line = subject_line or choose_subject(lead_id, cfg)
+    subject = SUBJECTS[subject_line].format(name=subject_name or lead.get("name", "").strip())
+    auto_length, auto_version = choose_variant(lead_id, cfg)
     length = length or auto_length
     version = version or (auto_version if length == auto_length else "a")
     link = cfg.drafts.first_email_link if link is None else link
+    close = "demo" if link else (close or choose_close(lead_id, cfg))
     lines = tailored_lines(lead, findings, seg, sites)
 
     if link:
         ending = [f"{SET_UP} You can see a demo menu here: {cfg.product.demo_url}", CALL]
     else:
-        ending = [f"{SET_UP} {DEMO_OFFER}"]
+        ending = [f"{SET_UP} {SAMPLE_OFFER if close == 'sample' else DEMO_OFFER}"]
     opening = f"I run {cfg.product.name}, a digital allergen menu for {seg.noun}. {seg.sentence}"
     if length == "short":
         middle = [SHORT_BODY_VERSIONS[version], *lines[:1]]
@@ -231,7 +256,8 @@ def compose(lead: dict, cfg: AppConfig, *, findings: dict | None = None, sites: 
     flags = []
     if odd:
         flags.append("greeting name reads oddly — check it")
-    return Draft(subject=subject, body=body, variant=variant_name(length, version, link), flags=flags)
+    return Draft(subject=subject, body=body, variant=variant_name(length, version, link, close, subject_line),
+                 flags=flags)
 
 
 def word_count(body: str) -> int:
@@ -269,7 +295,8 @@ def compose_followup(lead: dict, original: dict, cfg: AppConfig) -> Draft:
     quoted = "\n".join("> " + line if line else ">" for line in original["body"].splitlines())
     first_had_link = cfg.product.demo_url in original.get("body", "")
     demo = [] if first_had_link else [FOLLOWUP_DEMO.format(url=cfg.product.demo_url)]
-    body = "\n\n".join([hello, FOLLOWUP, *demo, CALL, OPT_OUT, _signature(cfg)])
+    nudge = FOLLOWUP_AFTER_SAMPLE if SAMPLE_OFFER in original.get("body", "") else FOLLOWUP
+    body = "\n\n".join([hello, nudge, *demo, CALL, OPT_OUT, _signature(cfg)])
     body += f"\n\nOn {sent}, {cfg.sender.name} <{cfg.sender.email}> wrote:\n{quoted}"
     subject = original["subject"] if original["subject"].lower().startswith("re:") else f"Re: {original['subject']}"
     return Draft(subject=subject, body=body, variant=original.get("variant", ""))
@@ -512,8 +539,8 @@ RULES (keep all of them)
 protect the sender's reputation.
 - Structure: "Hi {{name}} team," (or first name if known); "I run Allergenie, a digital allergen menu for {{segment}}." \
 plus one sentence about the allergens in that cuisine; how it works and the written-allergen-information point; at \
-most 1–2 tailored lines; "I'd be happy to set it up for you. Would it be useful if I sent over a short demo?"; the \
-opt-out line and signature unchanged.
+most 1–2 tailored lines; "I'd be happy to set it up for you." and the current draft's closing question (a short \
+demo, or a sample with a few of their dishes); the opt-out line and signature unchanged. Keep the subject line's wording.
 - No link in a first email (the demo link goes in the follow-up). Never more than one link.
 - No compliment opener, no flattery. Get straight to the point.
 - Name allergens only by the 14 main allergens (celery, gluten, crustaceans, eggs, fish, lupin, milk, molluscs, \
@@ -536,7 +563,8 @@ def variant_stats(conn: sqlite3.Connection) -> dict[str, list[dict]]:
     """Reply/opt-out/bounce counts for first emails, by length and by exact variant, plus
     what the replies became (interested or further, customer: the lead's deal stage).
 
-    Old drafts (before variants) show as "link"/"no_link"/"imported"."""
+    Also grouped by close (demo / sample offer) and subject (s1 / s2), first emails
+    with a variant name only. Old drafts (before variants) show as "link"/"no_link"/"imported"."""
     positive = ",".join(f"'{s}'" for s in db.POSITIVE_STAGES)
     rows = conn.execute(
         "SELECT d.variant, COUNT(*) AS sent, SUM(s.outcome = 'replied') AS replied, "
@@ -547,12 +575,19 @@ def variant_stats(conn: sqlite3.Connection) -> dict[str, list[dict]]:
         "WHERE d.kind = 'initial' AND d.status = 'sent' GROUP BY d.variant ORDER BY d.variant").fetchall()
     keys = ("sent", "replied", "opted_out", "bounced", "interested", "customers")
     by_variant = [{"variant": r["variant"] or "unknown", **{k: r[k] or 0 for k in keys}} for r in rows]
-    by_length: dict[str, dict] = {}
+    groups: dict[str, dict[str, dict]] = {"length": {}, "close": {}, "subject": {}}
     for r in by_variant:
-        length = r["variant"].split("-")[0] if r["variant"].startswith(("short", "full")) else "older"
-        agg = by_length.setdefault(length, {"variant": length, **{k: 0 for k in keys}})
-        for k in keys:
-            agg[k] += r[k]
-    for r in [*by_variant, *by_length.values()]:
+        parts = r["variant"].split("-")
+        ours = parts[0] in ("short", "full")
+        keys_for = {"length": parts[0] if ours else "older"}
+        if ours:
+            keys_for["close"] = "sample" if "sample" in parts else "demo"
+            keys_for["subject"] = "s2" if "s2" in parts else "s1"
+        for group, key in keys_for.items():
+            agg = groups[group].setdefault(key, {"variant": key, **{k: 0 for k in keys}})
+            for k in keys:
+                agg[k] += r[k]
+    for r in [*by_variant, *(a for g in groups.values() for a in g.values())]:
         r["reply_rate"] = r["replied"] / r["sent"] if r["sent"] else 0.0
-    return {"by_length": sorted(by_length.values(), key=lambda r: r["variant"]), "by_variant": by_variant}
+    return {f"by_{g}": sorted(rows.values(), key=lambda r: r["variant"]) for g, rows in groups.items()} | \
+        {"by_variant": by_variant}

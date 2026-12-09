@@ -208,9 +208,18 @@ Deliverability choices, all in the `[drafts]` section of `config/outreach.toml`:
   version **a** is the playbook's exact text.
 - `first_email_link` (false): first emails offer a demo instead of linking to
   it. The follow-up carries the demo link.
+- `sample_close_share` (0.5): an A/B split in the closing question. Half the
+  first emails ask "Would it be useful if I sent over a short demo?", half "Would
+  it be useful if I put together a sample with a few of your dishes, so you can
+  see how it would look?". The follow-up to a sample email doesn't offer the
+  sample as if it were new. Emails with the demo link keep their usual close.
+- `second_subject_share` (0.5): an A/B split in the subject: "Allergen info for
+  {name}" or "Allergen questions at {name}".
 
-Each lead's version is chosen deterministically, so redrafting gives the same
-email, and recorded in `drafts.variant` (e.g. `short-b`, `full-a`, `full-a-link`).
+The three splits are independent, and the dashboard compares each one (length,
+close, subject) on its own. Each lead's choices are deterministic, so redrafting
+gives the same email, and are recorded in `drafts.variant` (e.g. `short-b`,
+`full-a-link`, `short-a-sample-s2`).
 
 **Wrong address?** Change it in the draft's **To** field in the review queue, or in the
 lead's Details. Either way it's saved on the lead as a manual address (qualify never

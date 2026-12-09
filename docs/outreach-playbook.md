@@ -143,6 +143,11 @@ ingest CSV → normalise and dedupe (stable lead IDs) → disqualify → text fi
 
 ## Amendments
 
+**December 2026: A/B tests on the close and the subject.**
+- *Close.* Half the first emails (without the link) end "I'd be happy to set it up for you. Would it be useful if I put together a sample with a few of your dishes, so you can see how it would look?" instead of offering a short demo. Seeing their own dishes is a smaller, more concrete step than a demo. The follow-up to those emails says the offer still stands rather than repeating it as new.
+- *Subject.* Half use "Allergen questions at {name}" instead of "Allergen info for {name}". It names the problem guests and staff actually have.
+- Both splits are independent of the short/full split and of each other. Compare them on the dashboard after 100+ sends per arm, then set the losing share to 0 (`sample_close_share`, `second_subject_share`).
+
 **December 2026: hotels and small chains are leads.**
 - *Hotels with a restaurant qualify.* One of Allergenie's few existing customers is a hotel with a restaurant. They score +3 as a food business when their listing mentions a restaurant or dining; otherwise they're flagged "check it has a restaurant". Their emails use a hotel opening ("hotels with restaurants") and the line "Your breakfast, restaurant, bar and event menus can each live in one account, grouped behind a single QR code." B&Bs, guest houses, hostels and holiday lets are still excluded.
 - *Small chains qualify.* Plan Burrito, a small chain, is a customer, and the fixed price with no per-site fee suits them. Only large chains are excluded: the known national brands, or more than 10 distinct sites on Foodyas (`large_chain_listings`). Small chains score +2 for several sites, get one email per business (not per branch), and are flagged so the real site count and the decision-maker can be checked. An email domain shared by more than 5 listings with *unrelated* names is still treated as an agency or platform address.

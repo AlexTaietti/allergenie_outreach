@@ -209,3 +209,46 @@ def test_hotel_email(cfg):
     assert "a digital allergen menu for hotels with restaurants." in d.body
     assert drafts.LINE_HOTEL in d.body
     assert segments.detect("Restaurant", "Nonna's", "Opposite the Hilton hotel").key == "restaurant"
+
+
+def test_close_and_subject_splits(cfg):
+    from outreach import appconfig
+    split = appconfig.parse({"drafts": {"sample_close_share": 0.5, "second_subject_share": 0.5}})
+    made = [drafts.compose(lead(id=n), split, length="short") for n in range(1, 81)]
+    sample = [d for d in made if "-sample" in d.variant]
+    second = [d for d in made if d.variant.endswith("-s2")]
+    assert 20 < len(sample) < 60 and 20 < len(second) < 60            # roughly half each, independently
+    assert all(drafts.SAMPLE_OFFER in d.body and drafts.DEMO_OFFER not in d.body for d in sample)
+    assert all(d.subject == "Allergen questions at Little Thai" for d in second)
+    for d in made:
+        assert drafts.lint(d.subject, d.body, split) == ([], [])
+        assert drafts.word_count(d.body) <= drafts.SHORT_MAX_WORDS
+    assert drafts.compose(lead(id=1), split, length="short").variant == made[0].variant   # stable per lead
+    linked = drafts.compose(lead(), split, length="full", version="a", link=True, close="sample")
+    assert "-sample" not in linked.variant and drafts.SAMPLE_OFFER not in linked.body   # the link email keeps its close
+
+    first = drafts.compose(lead(), split, length="short", close="sample", subject_line="s2")
+    follow = drafts.compose_followup(lead(), {"subject": first.subject, "body": first.body,
+                                              "sent_at": "2026-12-01 10:00:00", "variant": first.variant}, split)
+    assert follow.subject == "Re: Allergen questions at Little Thai"
+    assert follow.body.startswith("Hi Little Thai team,\n\n" + drafts.FOLLOWUP_AFTER_SAMPLE)
+
+
+def test_variant_stats_by_close_and_subject(conn, settings):
+    for n, variant in enumerate(["short-a", "short-a-sample", "full-b-sample-s2", "full-a-s2", "link"]):
+        pk = add_restaurant(conn, n, email=f"x{n}@venue{n}.co.uk")
+        with db.transaction(conn):
+            conn.execute("INSERT INTO drafts (restaurant_id, kind, email, variant, status, created_at, updated_at, "
+                         "sent_at) VALUES (?, 'initial', ?, ?, 'sent', '', '', '2026-01-01 10:00:00')",
+                         (pk, f"x{n}@venue{n}.co.uk", variant))
+            db.record_send(conn, f"x{n}@venue{n}.co.uk", True)
+            if n in (1, 2):
+                db.record_outcome(conn, f"x{n}@venue{n}.co.uk", "replied")
+    stats = drafts.variant_stats(conn)
+    close = {r["variant"]: (r["sent"], r["replied"]) for r in stats["by_close"]}
+    subject = {r["variant"]: (r["sent"], r["replied"]) for r in stats["by_subject"]}
+    assert close == {"demo": (2, 0), "sample": (2, 2)}                 # "link" (before variants) is left out
+    assert subject == {"s1": (2, 1), "s2": (2, 1)}
+    from outreach.web import create_app
+    page = create_app(settings).test_client().get("/").get_data(as_text=True)
+    assert "Close: offers a sample with their dishes" in page and "Subject: Allergen questions at" in page

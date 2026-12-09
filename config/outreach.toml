@@ -45,6 +45,12 @@ short_share = 0.5
 vary_text = true
 # First emails offer a demo instead of linking to it; the follow-up carries the link.
 first_email_link = false
+# A/B test: share of first emails (without the link) that close by offering a sample
+# with a few of the business's own dishes instead of a short demo.
+sample_close_share = 0.5
+# A/B test: share with the subject "Allergen questions at {name}" instead of
+# "Allergen info for {name}".
+second_subject_share = 0.5
 
 [qualify]
 # Small chains are good leads: one fixed price with no per-site fee, and one email

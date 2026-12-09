@@ -59,6 +59,8 @@ class Drafts:
     short_share: float = 0.5        # share of first emails written in the short version (A/B test)
     vary_text: bool = True          # rotate hand-written versions of the fixed paragraphs
     first_email_link: bool = False  # demo link in the first email (otherwise it goes in the follow-up)
+    sample_close_share: float = 0.5  # share of first emails offering a sample with their dishes, not a demo
+    second_subject_share: float = 0.5  # share with "Allergen questions at {name}" as the subject
 
 
 @dataclass(frozen=True)
