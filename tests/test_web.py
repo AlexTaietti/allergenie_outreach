@@ -183,3 +183,22 @@ def test_every_job_kind_has_a_form_on_the_jobs_page(settings):
     on_review_page = {"send", "send-test"}       # sending is started from the review queue
     missing = [key for key in JOB_KINDS if key not in on_review_page and f'id="{key}"' not in page]
     assert missing == []
+
+
+def test_jobs_page_tabs(conn, settings):
+    import os
+
+    with db.transaction(conn):
+        for n in range(60):
+            conn.execute("INSERT INTO jobs (kind, argv, status, log_path, started_at) VALUES (?, ?, ?, '', ?)",
+                         ("qualify" if n % 2 else "inbox", '["qualify"]' if n % 2 else '["inbox"]',
+                          "running" if n == 59 else "succeeded", f"2026-12-0{1 + n % 9} 10:00:00"))
+        conn.execute("UPDATE jobs SET pid = ? WHERE status = 'running'", (os.getpid(),))   # a live process
+    client = create_app(settings).test_client()
+    run = client.get("/jobs").get_data(as_text=True)
+    assert "Running now" in run and run.count('href="/jobs/') == 1         # only the running job, not all 60
+    assert 'id="companies-house"' in run
+    history = client.get("/jobs?tab=history").get_data(as_text=True)
+    assert "60 results" in history and "Page 1 of 2" in history
+    only = client.get("/jobs?tab=history&kind=inbox&status=succeeded").get_data(as_text=True)
+    assert "30 results" in only and "outreach qualify" not in only

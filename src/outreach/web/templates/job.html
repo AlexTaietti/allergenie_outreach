@@ -2,7 +2,7 @@
 {% from "_macros.html" import csrf, status_pill with context %}
 {% block title %}Job #{{ job.id }}{% endblock %}
 {% block content %}
-<p><a href="{{ url_for('jobs') }}">← Jobs</a></p>
+<p><a href="{{ url_for('jobs', tab='history') }}">← Job history</a> · <a href="{{ url_for('jobs') }}">Run a job</a></p>
 <h1>Job #{{ job.id }} · {{ kind.title if kind else job.kind }} <span id="job-status">{{ status_pill(job.status) }}</span></h1>
 <p><code>outreach {{ (job.argv|fromjson)|join(' ') }}</code> <span class="muted">started {{ job.started_at }} UTC</span></p>
 <form method="post" action="{{ url_for('job_stop', job_id=job.id) }}" id="stop-form" class="{{ 'hidden' if job.status not in ('running',) }}">

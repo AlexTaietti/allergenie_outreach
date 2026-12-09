@@ -1,32 +1,60 @@
 {% extends "base.html" %}
-{% from "_macros.html" import job_form, status_pill with context %}
+{% from "_macros.html" import job_form, status_pill, pager with context %}
 {% block title %}Jobs{% endblock %}
-{% block content %}
-<h1>Jobs</h1>
-<p class="muted">Typical order: scrape → find emails → <b>qualify &amp; score</b> → write drafts → review → send → check inbox.
-Each job runs the same <code>outreach</code> command you'd run in a terminal, in the background.
-Stopping one is like pressing Ctrl+C: it saves its progress and exits, and the next run carries on.</p>
-
-<section class="card">
-  <h2>Recent</h2>
-  <table class="compact">
+{% macro job_table(rows, empty) %}
+  <div class="table-wrap"><table class="compact">
     <thead><tr><th>#</th><th>Job</th><th>Command</th><th>Status</th><th>Started (UTC)</th><th>Finished</th></tr></thead>
     <tbody>
-    {% for j in jobs %}
+    {% for j in rows %}
       <tr><td><a href="{{ url_for('job', job_id=j.id) }}">#{{ j.id }}</a></td>
           <td>{{ kinds[j.kind].title if j.kind in kinds else j.kind }}</td>
           <td><code>outreach {{ (j.argv|fromjson)|join(' ') }}</code></td>
           <td>{{ status_pill(j.status) }}</td><td class="muted">{{ j.started_at }}</td><td class="muted">{{ j.finished_at or '' }}</td></tr>
-    {% else %}<tr><td colspan="6" class="muted">No jobs yet.</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="6" class="muted">{{ empty }}</td></tr>{% endfor %}
     </tbody>
-  </table>
-</section>
+  </table></div>
+{% endmacro %}
+{% block content %}
+<h1>Jobs</h1>
+<nav class="tabs">
+  <a href="{{ url_for('jobs') }}" class="{{ 'active' if tab == 'run' }}">Run a job{% if running %} <span class="pill running">{{ running|length }} running</span>{% endif %}</a>
+  <a href="{{ url_for('jobs', tab='history') }}" class="{{ 'active' if tab == 'history' }}">History <span class="muted">{{ total_all|num }}</span></a>
+</nav>
 
-<div class="grid three">
-  {% for key in ['foodyas', 'websites', 'facebook', 'qualify', 'verify', 'replace-dead', 'companies-house', 'draft', 'inbox'] %}
-    <section class="card" id="{{ key }}">{{ job_form(kinds[key]) }}</section>
-  {% endfor %}
-  <section class="card"><h3>Send email</h3><p class="muted">Sending lives in the <a href="{{ url_for('review') }}">review queue</a>, next to the drafts you approve.</p></section>
-</div>
+{% if tab == 'history' %}
+  <form method="get" class="inline">
+    <input type="hidden" name="tab" value="history">
+    <select name="kind" onchange="this.form.submit()" title="Job">
+      <option value="">All jobs</option>
+      {% for k in used_kinds %}<option value="{{ k }}" {{ 'selected' if kind == k }}>{{ kinds[k].title if k in kinds else k }}</option>{% endfor %}
+    </select>
+    <select name="status" onchange="this.form.submit()" title="Status">
+      <option value="">Any status</option>
+      {% for s in statuses %}<option value="{{ s }}" {{ 'selected' if status == s }}>{{ s }}</option>{% endfor %}
+    </select>
+  </form>
+  {{ pager(page, pages, total) }}
+  {{ job_table(jobs, 'No jobs match.') }}
+  {{ pager(page, pages, total) }}
+{% else %}
+  <p class="muted">Typical order: scrape → find emails → <b>qualify &amp; score</b> → write drafts → review → send → check inbox.
+  Each job runs the same <code>outreach</code> command you'd run in a terminal, in the background.
+  Stopping one is like pressing Ctrl+C: it saves its progress and exits, and the next run carries on.
+  Finished jobs and their logs are under <a href="{{ url_for('jobs', tab='history') }}">History</a>.</p>
+
+  {% if running %}
+    <section class="card">
+      <h2>Running now</h2>
+      {{ job_table(running, '') }}
+    </section>
+  {% endif %}
+
+  <div class="grid three">
+    {% for key in ['foodyas', 'websites', 'facebook', 'qualify', 'verify', 'replace-dead', 'companies-house', 'draft', 'inbox'] %}
+      <section class="card" id="{{ key }}">{{ job_form(kinds[key]) }}</section>
+    {% endfor %}
+    <section class="card"><h3>Send email</h3><p class="muted">Sending lives in the <a href="{{ url_for('review') }}">review queue</a>, next to the drafts you approve.</p></section>
+  </div>
+{% endif %}
 <datalist id="city-list"></datalist>
 {% endblock %}

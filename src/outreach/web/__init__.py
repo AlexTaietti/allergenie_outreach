@@ -25,6 +25,7 @@ from outreach.settings import Settings, get_settings
 
 PAGE_SIZE = 50
 REVIEW_PAGE_SIZE = 15
+JOBS_PAGE_SIZE = 50
 
 SORTS = {
     "score": "COALESCE(r.final_score, -99) DESC, r.id",
@@ -725,9 +726,34 @@ def create_app(settings: Settings | None = None) -> Flask:
 
     @app.get("/jobs")
     def jobs():
+        """Two tabs: run a job (forms + what's running now), and the full history."""
         runner.reconcile()
-        rows = get_db().execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 100").fetchall()
-        return render_template("jobs.html", jobs=rows, kinds=JOB_KINDS)
+        conn = get_db()
+        tab = "history" if request.args.get("tab") == "history" else "run"
+        running = conn.execute("SELECT * FROM jobs WHERE status IN ('running', 'stopping') ORDER BY id DESC").fetchall()
+        total_all = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        ctx = {"tab": tab, "running": running, "total_all": total_all, "kinds": JOB_KINDS}
+        if tab == "history":
+            kind = request.args.get("kind", "")
+            status = request.args.get("status", "")
+            where, params = [], []
+            if kind:
+                where.append("kind = ?")
+                params.append(kind)
+            if status:
+                where.append("status = ?")
+                params.append(status)
+            sql_where = f" WHERE {' AND '.join(where)}" if where else ""
+            total = conn.execute(f"SELECT COUNT(*) FROM jobs{sql_where}", params).fetchone()[0]
+            pages = max(1, ceil(total / JOBS_PAGE_SIZE))
+            page = min(max(1, request.args.get("page", 1, type=int)), pages)
+            ctx.update(
+                jobs=conn.execute(f"SELECT * FROM jobs{sql_where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                                  [*params, JOBS_PAGE_SIZE, (page - 1) * JOBS_PAGE_SIZE]).fetchall(),
+                kind=kind, status=status, page=page, pages=pages, total=total,
+                statuses=[s for (s,) in conn.execute("SELECT DISTINCT status FROM jobs ORDER BY status")],
+                used_kinds=[k for (k,) in conn.execute("SELECT DISTINCT kind FROM jobs ORDER BY kind")])
+        return render_template("jobs.html", **ctx)
 
     @app.post("/jobs")
     def job_start():

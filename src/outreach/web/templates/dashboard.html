@@ -97,7 +97,7 @@
       {% else %}<tr><td class="muted">Nothing disqualified yet.</td></tr>{% endfor %}
     </table>
     <p class="muted small">Rules live in <code>config/outreach.toml</code> and <code>qualify.py</code>. Open a lead to include or exclude it by hand.</p>
-    <h2>Recent jobs <a class="small-link" href="{{ url_for('jobs') }}">all jobs →</a></h2>
+    <h2>Recent jobs <a class="small-link" href="{{ url_for('jobs', tab='history') }}">all jobs →</a></h2>
     <table class="compact">
       {% for j in jobs %}
         <tr><td><a href="{{ url_for('job', job_id=j.id) }}">#{{ j.id }}</a></td><td>{{ j.kind }}</td>
