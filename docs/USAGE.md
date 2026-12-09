@@ -326,6 +326,25 @@ Everything after a reply, so it turns into a customer instead of getting lost:
   Interested to Customer) and **Customers** per email version, so versions are
   compared by results, not just replies.
 
+### Calls page (web UI)
+
+Tier A and B leads with a phone number but no email address: in the copy of the
+database from November there were about 1,800 of them, ten times the leads with an
+email. For a restaurant a call often works better than an email anyway.
+
+- The list is in order: call-backs that are due, then leads never called (best score
+  first), then unanswered ones tried longest ago. One row per business (same phone or
+  name). **Download CSV** gives the same list to call from your phone.
+- Log every call with one button: **No answer** (back on the list tomorrow), **Call
+  back** (pick the day), **Got an email** (saved on the lead as a manual address, so
+  `draft` can pick it up), **Interested** (deal stage, shown on the Replies page),
+  **Not interested** (deal stage "not interested" and do-not-contact), **Wrong number /
+  closed** (off the list). The lead's page shows its calls.
+- **What to say** has talking points built from the same facts as the email.
+- Call between services, about 10:00–11:30 or 15:00–17:00.
+- **PECR:** marketing calls must not go to numbers registered on the TPS (sole traders)
+  or CTPS (companies). Check each number before calling.
+
 ---
 
 ## Other commands

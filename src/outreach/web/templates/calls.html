@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import call_form with context %}
+{% block title %}Calls{% endblock %}
+{% block content %}
+<h1>Calls</h1>
+<p class="muted">Tier A and B leads with a phone number but no email address, best first. For a restaurant a call often
+  works better than an email. Call between services (about 10:00–11:30 or 15:00–17:00), never during lunch or dinner.
+  Log every call: an address they give is saved on the lead so it can be drafted, and “Interested” moves it to the Replies page.</p>
+<div class="flash">⚑ PECR: don't make marketing calls to numbers registered on the <b>TPS</b> or <b>CTPS</b>
+  (sole traders use the TPS, companies the CTPS). Check each number before calling.</div>
+
+<form method="get" class="inline">
+  <input name="city" value="{{ city or '' }}" placeholder="City" list="cities">
+  <button class="small">Filter</button>
+  <a class="button small" href="{{ url_for('calls_csv', city=city) if city else url_for('calls_csv') }}">Download CSV</a>
+  <span class="muted small">{{ rows|length }}{{ '+' if rows|length == limit }} to call</span>
+</form>
+
+<div class="review-layout">
+  <div>
+    {% for r in rows %}
+      <article class="card">
+        <header>
+          <a href="{{ url_for('restaurant', pk=r.id) }}"><b>{{ r.name }}</b></a>
+          <span class="muted">{{ r.city }} · {{ r.category }}</span>
+          <span class="tier t{{ r.fit_tier }}">{{ r.fit_tier }} · {{ r.final_score }}</span>
+          {% if r.last_outcome == 'call_back' %}<span class="pill warn">call back {{ r.next_action_at }}</span>{% endif %}
+          {% if r.form_status %}<span class="pill">contact form: {{ r.form_status }}</span>{% endif %}
+        </header>
+        <p><a href="tel:{{ r.phone|replace(' ', '') }}"><b>{{ r.phone }}</b></a>
+          {% if r.website %} · <a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">website</a>{% endif %}
+          {% if r.address %} · <span class="muted small">{{ r.address }}</span>{% endif %}
+          {% if r.attempts %} · <span class="muted small">tried {{ r.attempts }}×, last {{ r.last_called|when }}</span>{% endif %}</p>
+        {% if r.next_action and r.last_outcome == 'call_back' %}<p class="muted small">{{ r.next_action }}</p>{% endif %}
+        {{ call_form(r.id, request.full_path) }}
+      </article>
+    {% else %}
+      <p class="muted card">Nobody to call{% if city %} in {{ city }}{% endif %} today.</p>
+    {% endfor %}
+  </div>
+  <aside>
+    <section class="card">
+      <h2>What to say</h2>
+      <pre class="email small" id="call-script">{{ script }}</pre>
+      <button type="button" class="small" data-copy="call-script">Copy</button>
+    </section>
+  </aside>
+</div>
+{% endblock %}

@@ -115,6 +115,8 @@ src/outreach/
   qualify.py          disqualification rules, fit scoring, flags
   drafts.py           email templates, contact-form and follow-up versions, linter
   replacements.py     swap dead (invalid / no-MX / bounced) addresses for another one found
+  replies.py          reply snippets and the brief for answering a reply
+  calls.py            call list for good leads with a phone but no email
   importer.py         one-off import of the old CSV/JSON files
   scrapers/           foodyas.py, website.py, facebook.py
   mailer/             config.py, sender.py, inbox.py, verify.py

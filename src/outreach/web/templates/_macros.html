@@ -68,3 +68,17 @@
     <button class="small primary">Save</button>
   </form>
 {% endmacro %}
+
+{% macro call_form(lead_id, next) %}
+  <form method="post" action="{{ url_for('call_log', pk=lead_id) }}" class="deal-form call-form">
+    {{ csrf() }}<input type="hidden" name="next" value="{{ next }}">
+    <input type="email" name="email" placeholder="Address they gave" title="For “Got an email”">
+    <input type="date" name="callback_at" title="For “Call back” (or the next step when interested)">
+    <input name="note" placeholder="Note (who you spoke to, when to call)" maxlength="500">
+    <span class="actions">
+      {% for key, label in call_outcomes.items() %}
+        <button name="outcome" value="{{ key }}" class="small {{ 'primary' if key in ('email', 'interested') else 'danger' if key == 'not_interested' }}">{{ label }}</button>
+      {% endfor %}
+    </span>
+  </form>
+{% endmacro %}

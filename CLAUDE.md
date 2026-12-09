@@ -22,6 +22,7 @@ outreach draft             → drafts (status 'draft'): the review queue
 outreach send              → sends approved drafts only → drafts.status 'sent', email_sends
 outreach inbox             → email_sends.outcome replied / bounced / unsubscribed (+ suppressions), replies (their words)
 (web UI: Replies page)      → restaurants.deal_stage / next_action_at / next_action; replies.answered_at
+(web UI: Calls page)        → calls (A/B leads with a phone, no email); an address they give → restaurants.email
 ```
 
 ## Commands
@@ -44,6 +45,7 @@ outreach web                        # http://127.0.0.1:5000
 - **Re-scoring**: `cli.RESCORE_AFTER` commands (`scrape`, `verify`, `replace-dead-emails`, `inbox`) run `qualify` at the end when `conn.total_changes` moved; `qualify` ends with `drafts.refresh_flags`, so draft flags follow the lead (`drafts.draft_flags` = lead flags + skipped checks (`unchecked`) + lint). A bounced send is not contact (`qualify`, `STATE_SQL`). `drafts.rewrite` recomposes an unsent draft from the lead's current details.
 - **Sends vs outcomes**: `email_sends` rows with `attempts = 0` only hold an outcome for an address never emailed; use `db.SENT_EMAILS_SQL` (real sends) or `db.CONTACTED_EMAILS_SQL` (sends + replies/opt-outs), never `status = 'sent'` alone. A first-email draft must carry its lead's current address: `qualify` retargets drafts when it removes one and `problem_with` blocks a mismatch.
 - **Replies** (`replies.py`, `/replies`): reply snippets (price lives only here) and a Claude brief for answering; `db.DEAL_STAGES`, `db.set_deal` (setting a stage marks replies answered). `variant_stats` counts interested/customers per version. Automatic opt-outs wait on the page until a person confirms or undoes them (`db.undo_optout`). `jobs.InboxWatcher` starts an `inbox` job every `[inbox] check_every_minutes` while `outreach web` runs.
+- **Calls** (`calls.py`, `/calls`, table `calls`, v8): tier A/B leads with a phone and no email. `call_list` orders and dedupes (phone, name); `record_call` applies outcomes (address → manual email, interested/not interested → deal stage, not interested → do-not-contact). PECR: TPS/CTPS check before calling.
 - **sender.py**: approved drafts only; no `List-Unsubscribe` header unless `list_unsubscribe_header` (it marks mail as bulk); sending windows (`Sending.windows()`: one or several `working_hours` spans; a run waits for a later window the same day), `daily_limit`, random gaps between sends, bounce-rate pause, last-moment re-checks (`problem_with`); follow-ups thread via `In-Reply-To`/`References`. PECR: `business_type` sole_trader/partnership is never sent.
 - **Website crawler**: the `find_emails.py` behaviour (robots.txt, honest UA, homepage + 3 contact pages, 0.5 s per-site delay, 12 s timeout, 1.5 MB cap, http fallback) plus fit findings. Threads crawl; all DB writes stay on the main thread. It stops after 10 consecutive unreachable sites without recording them.
 - **Facebook scraper**: drives a real Chromium over CDP; `classify_page` separates about/age-gated/unavailable (retry, never recorded)/deleted/login-wall. Default 40 pages per run.

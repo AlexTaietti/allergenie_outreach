@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import csrf, status_pill, email_actions, deal_form with context %}
+{% from "_macros.html" import csrf, status_pill, email_actions, deal_form, call_form with context %}
 {% block title %}{{ r.name }}{% endblock %}
 {% block content %}
 <p><a href="{{ request.referrer if request.referrer and '/restaurants' in request.referrer and request.referrer != request.url else url_for('restaurants') }}">← Back</a></p>
@@ -95,6 +95,14 @@
           <details {{ 'open' if loop.first }}><summary class="small">{{ x.received_at|when }} · {{ x.kind }} · {{ x.subject }}{% if not x.answered_at and x.kind == 'replied' %} <span class="pill warn">waiting</span>{% endif %}</summary>
             <pre class="email">{{ x.body }}</pre></details>
         {% endfor %}
+      {% endif %}
+      {% if calls or (r.phone and not r.email) %}
+        <h3>Calls</h3>
+        {% if r.phone %}<p><a href="tel:{{ r.phone|replace(' ', '') }}">{{ r.phone }}</a> <span class="muted small">— check the TPS/CTPS before a marketing call</span></p>{% endif %}
+        <ul class="plain small">{% for c in calls %}
+          <li>{{ c.called_at|when }}: <b>{{ call_outcomes[c.outcome] }}</b>{% if c.note %} <span class="muted">— {{ c.note }}</span>{% endif %}</li>
+        {% endfor %}</ul>
+        {% if r.phone %}{{ call_form(r.id, request.path) }}{% endif %}
       {% endif %}
       {% if replaced %}
         <h3>Address changes</h3>

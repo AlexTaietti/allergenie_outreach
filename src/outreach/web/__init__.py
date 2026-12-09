@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from outreach import appconfig, db, drafts, export, qualify, replacements, replies, text
+from outreach import appconfig, calls, db, drafts, export, qualify, replacements, replies, text
 from outreach.jobs import JOB_KINDS, JobError, JobRunner
 from outreach.mailer import sender
 from outreach.mailer.config import ConfigError, load_config
@@ -162,6 +162,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             "to_review": conn.execute("SELECT COUNT(*) FROM drafts WHERE status = 'draft'").fetchone()[0],
             "replies_waiting": conn.execute(f"SELECT COUNT(*) FROM ({db.WAITING_REPLIES_SQL})").fetchone()[0],
             "deal_stages": db.DEAL_STAGES,
+            "call_outcomes": calls.OUTCOMES,
         }
 
     @app.template_filter("num")
@@ -273,6 +274,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             "replaced": replacements.history(conn, pk),
             "replies": conn.execute("SELECT * FROM replies WHERE restaurant_id = ? ORDER BY received_at DESC",
                                     (pk,)).fetchall(),
+            "calls": calls.history(conn, pk),
             "drafts": conn.execute("SELECT * FROM drafts WHERE restaurant_id = ? ORDER BY id DESC", (pk,)).fetchall(),
             "fields": db.EDITABLE_FIELDS,
             "business_types": db.BUSINESS_TYPES,
@@ -387,6 +389,52 @@ def create_app(settings: Settings | None = None) -> Flask:
             else:
                 conn.execute("UPDATE replies SET answered_at = ? WHERE id = ?", (db.now(), reply_id))
         return redirect(back(url_for("replies_page")))
+
+    @app.get("/calls")
+    def calls_page():
+        conn = get_db()
+        city = request.args.get("city", "").strip() or None
+        limit = 100
+        return render_template("calls.html", rows=calls.call_list(conn, city=city, limit=limit), city=city,
+                               limit=limit, script=calls.script(cfg()))
+
+    @app.get("/calls.csv")
+    def calls_csv():
+        import csv
+        import io
+        rows = calls.call_list(get_db(), city=request.args.get("city", "").strip() or None, limit=5000)
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["name", "city", "category", "phone", "website", "address", "tier", "score", "attempts",
+                    "last_called", "lead_page"])
+        for r in rows:
+            w.writerow([r["name"], r["city"], r["category"], r["phone"], r["website"], r["address"], r["fit_tier"],
+                        r["final_score"], r["attempts"], r["last_called"] or "",
+                        url_for("restaurant", pk=r["id"], _external=True)])
+        return Response("\ufeff" + out.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=calls.csv"})
+
+    @app.post("/calls/<int:pk>")
+    def call_log(pk: int):
+        conn = get_db()
+        if not db.get_restaurant(conn, pk):
+            abort(404)
+        outcome = request.form.get("outcome", "")
+        try:
+            with db.transaction(conn):
+                message = calls.record_call(conn, pk, outcome, note=request.form.get("note", ""),
+                                            email=request.form.get("email", ""),
+                                            callback_at=request.form.get("callback_at", ""))
+        except ValueError as exc:
+            flash(f"Not logged: {exc}.", "error")
+            return redirect(back(url_for("calls_page")))
+        if outcome in ("email", "not_interested"):
+            qualify.rescore(conn, cfg(), [pk])
+            if outcome == "email":
+                for note in email_change_notes(conn, pk, db.get_restaurant(conn, pk)["email"]):
+                    flash(note, "error")
+        flash(message, "ok")
+        return redirect(back(url_for("calls_page")))
 
     @app.get("/replies")
     def replies_page():
