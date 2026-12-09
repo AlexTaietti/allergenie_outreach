@@ -131,17 +131,23 @@ def test_crawlers_never_write_a_known_bad_address(conn):
 
 
 class FakeVerifySMTP:
+    class sock:
+        @staticmethod
+        def getsockname():
+            return ("192.0.2.7", 51234)
+
     def __init__(self, mail_code=250, rcpt_code=550):
         self.mail_code, self.rcpt_code = mail_code, rcpt_code
-        self.rcpts = []
+        self.rcpts, self.helo, self.sender = [], None, None
 
     def connect(self, host, port):
         pass
 
     def ehlo(self, name):
-        pass
+        self.helo = name
 
     def mail(self, sender):
+        self.sender = sender
         return self.mail_code, b"sender refused" if self.mail_code != 250 else b"ok"
 
     def rcpt(self, addr):
@@ -150,6 +156,20 @@ class FakeVerifySMTP:
 
     def quit(self):
         pass
+
+
+def test_verify_uses_null_sender_and_real_helo(monkeypatch):
+    monkeypatch.setattr(verify, "get_mx_hosts", lambda domain: ["mx.test"])
+    fake = FakeVerifySMTP(rcpt_code=250)
+    monkeypatch.setattr(verify.smtplib, "SMTP", lambda timeout: fake)
+    monkeypatch.setattr(verify.socket, "getfqdn", lambda: "mymac.local")
+    verify.verify_email("someone@venue.co.uk")
+    assert fake.sender == "" and verify.smtplib.quoteaddr(fake.sender) == "<>"   # MAIL FROM:<>
+    assert fake.helo == "[192.0.2.7]"                                           # not a made-up name
+    monkeypatch.setattr(verify.socket, "getfqdn", lambda: "box1.example.net.")
+    assert verify.helo_name("192.0.2.7") == "box1.example.net"
+    monkeypatch.setattr(verify.socket, "getfqdn", lambda: "localhost")
+    assert verify.helo_name("2001:db8::1") == "[IPv6:2001:db8::1]"
 
 
 def test_verify_checks_mail_from(monkeypatch):

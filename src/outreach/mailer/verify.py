@@ -12,6 +12,11 @@ sent to, and each lead using one is switched to another address found for it
 (see replacements.py). `catch_all` and `error` addresses can still be used, with
 a warning in the review queue.
 
+The check uses the empty sender (`MAIL FROM:<>`, the one bounce messages use,
+which servers must accept), so no domain of ours is involved and servers that
+check the sender's domain can't reject a made-up one. It introduces itself with
+this machine's real hostname, or its IP address if the hostname isn't public.
+
 Outbound port 25 is blocked on many home ISPs, which makes everything come
 back as `error`. Run from a server if that happens.
 """
@@ -31,7 +36,8 @@ from outreach import db, replacements
 log = logging.getLogger("outreach.verify")
 
 SMTP_TIMEOUT = 10
-HELO_DOMAIN = "verify.local"
+NULL_SENDER = ""   # smtplib sends it as MAIL FROM:<>
+_PRIVATE_SUFFIXES = (".local", ".localdomain", ".lan", ".home", ".internal", ".localhost", ".arpa")
 DEFAULT_DELAY = 1.0
 STATUSES = ("valid", "invalid", "catch_all", "no_mx", "error")
 
@@ -55,6 +61,15 @@ def get_mx_hosts(domain: str) -> list[str]:
     return result
 
 
+def helo_name(local_ip: str) -> str:
+    """This machine's fully qualified hostname, or an address literal such as
+    [192.0.2.1] when it has no public-looking name (RFC 5321 allows either)."""
+    fqdn = socket.getfqdn().lower().rstrip(".")
+    if "." in fqdn and not fqdn.endswith(_PRIVATE_SUFFIXES):
+        return fqdn
+    return f"[IPv6:{local_ip}]" if ":" in local_ip else f"[{local_ip}]"
+
+
 def verify_email(email: str) -> tuple[str, str]:
     """Return (status, detail) for one address."""
     domain = email.split("@", 1)[1]
@@ -66,8 +81,8 @@ def verify_email(email: str) -> tuple[str, str]:
         try:
             smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT)
             smtp.connect(mx, 25)
-            smtp.ehlo(HELO_DOMAIN)
-            mail_code, mail_msg = smtp.mail(f"verify@{HELO_DOMAIN}")
+            smtp.ehlo(helo_name(smtp.sock.getsockname()[0]))
+            mail_code, mail_msg = smtp.mail(NULL_SENDER)
             if mail_code != 250:
                 # The server refused our sender, so RCPT TO answers would say nothing
                 # about the mailbox (and could wrongly read as "invalid").

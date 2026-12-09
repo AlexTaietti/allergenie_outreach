@@ -87,8 +87,10 @@ run (exit code 2). Respect Facebook's terms.
 
 MX lookup plus SMTP `RCPT TO` check for every unverified address. Sends nothing.
 Results: `valid`, `invalid`, `catch_all`, `no_mx`, `error`. Options: `--limit N`,
-`--retry-errors`, `--status`. Port 25 is blocked on many home ISPs. If a server
-refuses our `MAIL FROM`, the result is `error` (retry later), never `invalid`.
+`--retry-errors`, `--status`. Port 25 is blocked on many home ISPs. The check uses
+the empty sender (`MAIL FROM:<>`), so servers that check the sender's domain don't
+reject it, and introduces itself with this machine's hostname (or IP address). If a
+server refuses the sender anyway, the result is `error` (retry later), never `invalid`.
 
 - **Dead** (`invalid`, `no_mx`, or a hard bounce): never drafted, approved or sent.
   Each lead using the address is switched straight away to the next usable address
