@@ -16,7 +16,10 @@ from urllib.parse import urlsplit
 
 # ── Emails ────────────────────────────────────────────────────────────────────
 
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}")
+# The lookbehind makes matches start only at the beginning of a run of address
+# characters. Without it, a long run with no "@" (minified code, encoded data) is
+# rescanned from every position: quadratic, minutes or hours on a 1.5 MB page.
+EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}")
 _EMAIL_SHAPE = re.compile(r"^[a-z0-9_%+'-]+(\.[a-z0-9_%+'-]+)*@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}$")
 _FILE_TLDS = {"js", "css", "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "json", "php", "html", "pdf"}
 

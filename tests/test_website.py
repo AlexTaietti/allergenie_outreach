@@ -132,3 +132,66 @@ def test_test_mode_writes_nothing(conn, monkeypatch):
     website.run(conn, test=True, workers=1)
     assert db.get_restaurant(conn, pk)["email"] == ""
     assert conn.execute("SELECT COUNT(*) FROM website_attempts").fetchone()[0] == 0
+
+
+def test_pathological_pages_are_fast():
+    """Huge runs of spaces or letters used to make the regexes quadratic: hours on one
+    1.5 MB page, with every crawler thread and Stop frozen behind it."""
+    import time
+    for page in ("<p>" + " " * 1_500_000 + "[at]</p>", "a" * 1_500_000 + "@", "\n" * 1_500_000 + "(dot)"):
+        start = time.monotonic()
+        website.emails_in(page)
+        assert time.monotonic() - start < 2
+
+
+def test_a_trickling_page_is_cut_off_at_the_deadline(monkeypatch):
+    class Slow:
+        url, encoding, headers = "https://slow.co.uk/", "utf-8", {"Content-Type": "text/html"}
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, size):
+            while True:                                  # never ends on its own
+                clock[0] += 5
+                yield b"<p>info@slow.co.uk</p>"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    clock = [0.0]
+    monkeypatch.setattr(website.time, "monotonic", lambda: clock[0])
+    session = type("S", (), {"get": lambda self, *a, **k: Slow()})()
+    url, page = website.fetch("https://slow.co.uk/", session)
+    assert "info@slow.co.uk" in page and clock[0] <= website.PAGE_DEADLINE + 5
+
+
+def test_stop_ends_crawls_in_progress_promptly(conn, monkeypatch):
+    import threading
+    import time
+    for n in range(6):
+        add_restaurant(conn, n, website=f"https://site{n}.co.uk/")
+    started = threading.Event()
+
+    def slow_fetch(url, session):                       # a site that takes ages, page after page
+        started.set()
+        time.sleep(0.2)
+        return url, '<a href="/contact">c</a>' * 3
+    monkeypatch.setattr(website, "fetch", slow_fetch)
+    monkeypatch.setattr(website, "allowed", lambda url, session: True)
+    monkeypatch.setattr(website, "SITE_DEADLINE", 3600)
+
+    real_as_completed = website.as_completed
+
+    def as_completed(futures):                          # Ctrl+C / Stop arrives mid-crawl
+        started.wait(5)
+        raise KeyboardInterrupt
+        yield from real_as_completed(futures)
+    monkeypatch.setattr(website, "as_completed", as_completed)
+    t = time.monotonic()
+    assert website.run(conn, workers=3, extra_pages=50, delay=0)["checked"] == 0
+    assert time.monotonic() - t < 2                     # not 50 pages × 0.2 s per site
+    assert conn.execute("SELECT COUNT(*) FROM website_attempts").fetchone()[0] == 0   # crawled again next run

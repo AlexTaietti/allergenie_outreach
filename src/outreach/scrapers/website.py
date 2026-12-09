@@ -43,8 +43,11 @@ from outreach import db, text
 log = logging.getLogger("outreach.website")
 
 USER_AGENT = "Mozilla/5.0 (compatible; AllergenieContactFinder/1.0; +https://allergenie.co.uk)"
-TIMEOUT = 12
+TIMEOUT = 12            # connect, and each read: a slow site can still trickle for ever…
+PAGE_DEADLINE = 25      # …so a page gets this many seconds in total, keeping what arrived
+SITE_DEADLINE = 120     # and a site this long before its remaining pages are skipped
 MAX_BYTES = 1_500_000
+ROBOTS_MAX_BYTES = 200_000
 EXTRA_PAGES = 3
 PAGE_DELAY = 0.5
 DEFAULT_WORKERS = 8
@@ -67,9 +70,25 @@ STATUS_UNREACHABLE = "site unreachable"
 
 _robots: dict[str, urllib.robotparser.RobotFileParser] = {}
 _robots_lock = threading.Lock()
+# Set on Stop/Ctrl+C: crawls in progress end at their next page instead of finishing the site.
+_stop = threading.Event()
+
+
+class Stopped(Exception):
+    pass
 
 
 # ── Fetching ──────────────────────────────────────────────────────────────────
+
+def _read(r: requests.Response, max_bytes: int, deadline: float) -> bytes:
+    """The body, up to max_bytes, stopping at the deadline (what arrived is kept)."""
+    raw = bytearray()
+    for chunk in r.iter_content(65536):
+        raw += chunk
+        if len(raw) >= max_bytes or time.monotonic() > deadline or _stop.is_set():
+            break
+    return bytes(raw[:max_bytes])
+
 
 def fetch(url: str, session: requests.Session) -> tuple[str, str]:
     """GET a page. Returns (final_url, html); html is '' for non-text responses."""
@@ -78,12 +97,8 @@ def fetch(url: str, session: requests.Session) -> tuple[str, str]:
         ctype = r.headers.get("Content-Type", "")
         if "html" not in ctype and "text" not in ctype:
             return r.url, ""
-        raw = b""
-        for chunk in r.iter_content(65536):
-            raw += chunk
-            if len(raw) >= MAX_BYTES:
-                break
-        return r.url, raw[:MAX_BYTES].decode(r.encoding or "utf-8", "replace")
+        raw = _read(r, MAX_BYTES, time.monotonic() + PAGE_DEADLINE)
+        return r.url, raw.decode(r.encoding or "utf-8", "replace")
 
 
 def allowed(url: str, session: requests.Session) -> bool:
@@ -94,8 +109,9 @@ def allowed(url: str, session: requests.Session) -> bool:
     if rp is None:
         rp = urllib.robotparser.RobotFileParser()
         try:
-            r = session.get(root + "/robots.txt", timeout=TIMEOUT, headers=HEADERS)
-            rp.parse(r.text[:200_000].splitlines() if r.status_code == 200 else [])
+            with session.get(root + "/robots.txt", timeout=TIMEOUT, headers=HEADERS, stream=True) as r:
+                body = _read(r, ROBOTS_MAX_BYTES, time.monotonic() + PAGE_DEADLINE) if r.status_code == 200 else b""
+            rp.parse(body.decode(r.encoding or "utf-8", "replace").splitlines())
         except requests.RequestException:
             rp.parse([])  # unreachable robots.txt: treated as allowed
         with _robots_lock:
@@ -122,8 +138,11 @@ def emails_in(page: str) -> set[str]:
         found.add(unquote(m.group(1)))
     for m in re.finditer(r'data-cfemail="([0-9a-fA-F]+)"', raw):
         found.add(decode_cf_email(m.group(1)))
-    deob = re.sub(r"\s*[\[\(]\s*at\s*[\]\)]\s*", "@", raw, flags=re.I)
-    deob = re.sub(r"\s*[\[\(]\s*dot\s*[\]\)]\s*", ".", deob, flags=re.I)
+    # "name [at] site [dot] co [dot] uk". (?<!\s) lets a match start only where a run of
+    # whitespace starts: a bare leading \s* is retried from every space of a long run
+    # (quadratic, hours on a 1.5 MB page, and it blocks every thread while it runs).
+    deob = re.sub(r"(?<!\s)\s*[\[\(]\s*at\s*[\]\)]\s*", "@", raw, flags=re.I)
+    deob = re.sub(r"(?<!\s)\s*[\[\(]\s*dot\s*[\]\)]\s*", ".", deob, flags=re.I)
     found.update(text.EMAIL_RE.findall(deob))
     return {e for e in (text.norm_email(x) for x in found) if text.plausible_email(e)}
 
@@ -249,8 +268,13 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
     result = {"best": "", "found_on": "", "emails": [], "phones": [], "status": "", "findings": {}}
     session = requests.Session()
     pages, all_emails, where, phones, htmls = [site], set(), {}, set(), []
+    give_up = time.monotonic() + SITE_DEADLINE
     try:
         for i, url in enumerate(pages):
+            if _stop.is_set():
+                raise Stopped()
+            if i > 0 and time.monotonic() > give_up:
+                break                       # use the pages we have
             if not allowed(url, session):
                 result["status"] = result["status"] or STATUS_ROBOTS
                 continue
@@ -275,6 +299,8 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
         result.update(best=best, found_on=where.get(best, ""), emails=sorted(all_emails),
                       phones=sorted(phones), findings=findings_for(htmls, competitor_markers) if htmls else {},
                       status=STATUS_FOUND if best else (result["status"] or STATUS_NONE))
+    except Stopped:
+        raise
     except Exception as exc:  # noqa: BLE001 — any failure is just "unreachable"
         result["status"] = f"{STATUS_UNREACHABLE} ({type(exc).__name__})"
     return result
@@ -402,6 +428,7 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, extra_pages: int 
     def safe_crawl(target: dict) -> dict:
         return crawl(target["site"], competitor_markers, extra_pages, delay)
 
+    _stop.clear()
     try:
         if workers <= 1:
             for n, target in enumerate(targets, 1):
@@ -413,8 +440,11 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, extra_pages: int 
                 for n, fut in enumerate(as_completed(futures), 1):
                     handle(n, futures[fut], fut.result())
             finally:
+                # Sites still being crawled stop at their next page (unrecorded: they're
+                # crawled again next run), so Stop takes seconds, not as long as the slowest site.
+                _stop.set()
                 pool.shutdown(wait=True, cancel_futures=True)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, Stopped):
         log.warning("\n⚠  Interrupted — progress so far is saved.")
     except NetworkDown:
         log.error(f"\n⚠  {MAX_CONSECUTIVE_UNREACHABLE} sites in a row were unreachable — is the network "
