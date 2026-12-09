@@ -232,9 +232,12 @@ Sends **approved** drafts only. Each email is plain text to a single recipient,
 sent from your mailbox with no tracking. There's no `List-Unsubscribe` header:
 it marks mail as bulk, and Gmail and Yahoo only require it from about 5,000
 emails a day. The opt-out line in the body does that job; switch the header on
-with `list_unsubscribe_header = true`. It sends only in working hours on
+with `list_unsubscribe_header = true`. It sends only in the sending windows
+(`working_hours`, default 09:30–11:45 and 14:30–16:30, skipping lunch service) on
 working days, at most `daily_limit` a day, spacing emails `min_gap_minutes`–
-`max_gap_minutes` apart, so leave the run going. It pauses if hard bounces
+`max_gap_minutes` apart, so leave the run going: when one window closes and
+another opens later that day, it waits for it. One window (`["09:30", "17:00"]`)
+works too. It pauses if hard bounces
 exceed `max_bounce_rate`. Follow-ups thread onto the first email (`Re:`,
 `In-Reply-To`, `References`). Each draft is re-checked just before sending:
 suppressed, opted out, bounced, dead address (`invalid` / `no_mx`), no longer the

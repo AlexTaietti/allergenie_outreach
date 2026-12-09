@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -16,6 +17,8 @@ class Product:
     monthly_price: str = ""
     plan_limits: dict = field(default_factory=dict)
 
+_HHMM = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d|24:00")
+
 
 @dataclass(frozen=True)
 class Sender:
@@ -29,7 +32,9 @@ class Sending:
     daily_limit: int = 8
     timezone: str = "Europe/London"
     working_days: tuple[int, ...] = (1, 2, 3, 4, 5)
-    working_hours: tuple[str, str] = ("09:30", "17:00")
+    # One window ["09:30", "17:00"] or several [["09:30", "11:45"], ["14:30", "16:30"]]:
+    # owners don't read email during lunch service, so a 12:30 email sinks under the rest.
+    working_hours: tuple = (("09:30", "11:45"), ("14:30", "16:30"))
     min_gap_minutes: float = 12
     max_gap_minutes: float = 35
     max_bounce_rate: float = 0.025
@@ -38,6 +43,15 @@ class Sending:
     # A List-Unsubscribe header marks mail as bulk/marketing. Gmail/Yahoo require it
     # only from ~5,000 emails a day; one-to-one outreach relies on the opt-out line.
     list_unsubscribe_header: bool = False
+
+    def windows(self) -> list[tuple[str, str]]:
+        """working_hours as a sorted list of (start, end) "HH:MM" pairs."""
+        hours = self.working_hours
+        spans = [tuple(hours)] if hours and isinstance(hours[0], str) else [tuple(w) for w in hours]
+        for span in spans:
+            if len(span) != 2 or not all(_HHMM.fullmatch(x) for x in span) or span[0] >= span[1]:
+                raise ValueError(f"[sending] working_hours: {list(span)} isn't a window like [\"09:30\", \"11:45\"]")
+        return sorted(spans)
 
 
 @dataclass(frozen=True)
@@ -95,7 +109,7 @@ def _section(cls, data: dict):
 
 
 def parse(data: dict) -> AppConfig:
-    return AppConfig(
+    cfg = AppConfig(
         product=_section(Product, data.get("product", {})),
         sender=_section(Sender, data.get("sender", {})),
         sending=_section(Sending, data.get("sending", {})),
@@ -105,6 +119,8 @@ def parse(data: dict) -> AppConfig:
         tiers=data.get("tiers", {"A": 9, "B": 6}),
         replies={str(k): str(v) for k, v in data.get("replies", {}).items()},
     )
+    cfg.sending.windows()   # a malformed working_hours fails at load, not mid-send
+    return cfg
 
 
 @lru_cache(maxsize=8)

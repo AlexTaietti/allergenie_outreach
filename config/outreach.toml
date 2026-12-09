@@ -20,7 +20,10 @@ email = "alex@allergenie.co.uk"
 daily_limit = 8
 timezone = "Europe/London"
 working_days = [1, 2, 3, 4, 5]      # ISO weekdays, Monday = 1
-working_hours = ["09:30", "17:00"]
+# Sending windows, local time. Skip lunch service (and evening service): an email that
+# arrives at 12:30 is under thirty others by the time the owner looks. One window
+# ["09:30", "17:00"] works too. A send started in the lunch break waits for the afternoon.
+working_hours = [["09:30", "11:45"], ["14:30", "16:30"]]
 # Sends are spread through the working day: wait this long between emails.
 min_gap_minutes = 12
 max_gap_minutes = 35

@@ -46,14 +46,30 @@ def local_now(cfg: AppConfig, now: datetime | None = None) -> datetime:
 
 
 def window(cfg: AppConfig, now: datetime | None = None) -> tuple[bool, str]:
-    """Is it working hours? Returns (open, explanation)."""
+    """Is it inside one of the sending windows? Returns (open, explanation)."""
     t = local_now(cfg, now)
-    start, end = cfg.sending.working_hours
     if t.isoweekday() not in cfg.sending.working_days:
         return False, f"not a working day ({t:%A})"
-    if not (start <= t.strftime("%H:%M") < end):
-        return False, f"outside working hours ({start}–{end} {cfg.sending.timezone}, now {t:%H:%M})"
-    return True, f"working hours until {end}"
+    spans, hm = cfg.sending.windows(), t.strftime("%H:%M")
+    for start, end in spans:
+        if start <= hm < end:
+            return True, f"working hours until {end}"
+    nxt = next_opening(cfg, now)
+    hours = ", ".join(f"{s}–{e}" for s, e in spans)
+    return False, (f"outside working hours ({hours} {cfg.sending.timezone}, now {hm})"
+                   + (f"; next window opens at {nxt:%H:%M}" if nxt else ""))
+
+
+def next_opening(cfg: AppConfig, now: datetime | None = None) -> datetime | None:
+    """When the next sending window opens later today (local time), or None."""
+    t = local_now(cfg, now)
+    if t.isoweekday() not in cfg.sending.working_days:
+        return None
+    for start, _ in cfg.sending.windows():
+        if start > t.strftime("%H:%M"):
+            hour, minute = map(int, start.split(":"))
+            return t.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return None
 
 
 def sent_today(conn: sqlite3.Connection, cfg: AppConfig, now: datetime | None = None) -> int:
@@ -229,6 +245,7 @@ def run(conn: sqlite3.Connection, config: SmtpConfig | None, cfg: AppConfig, *, 
     log.info(f"  Queue: {len(queue(conn))} approved   Sent today: {sent_today(conn, cfg)}")
     log.info("=" * 60)
     need_gap = False  # wait between emails, never before the first
+    waited_for = None  # the window opening already waited for (never wait twice for the same one)
     while True:
         pause = bounce_pause(conn, cfg)
         if pause:
@@ -236,6 +253,17 @@ def run(conn: sqlite3.Connection, config: SmtpConfig | None, cfg: AppConfig, *, 
             break
         open_, why = window(cfg)
         if not open_ and not ignore_hours:
+            opening = next_opening(cfg)
+            if (opening and opening != waited_for and not dry_run and queue(conn)
+                    and sent_today(conn, cfg) < cfg.sending.daily_limit
+                    and (max_sends is None or sent < max_sends)):
+                # e.g. the lunch break: carry on when the afternoon window opens, a few
+                # minutes in so emails don't all land on the same minute.
+                wait = (opening - local_now(cfg)).total_seconds() + random.uniform(0, cfg.sending.min_gap_minutes * 60)
+                log.info(f"⏸  {why[0].upper()}{why[1:]}. Waiting for the next window (about {wait / 60:.0f} min).")
+                sleep(max(wait, 0))
+                waited_for, need_gap = opening, False
+                continue
             log.info(f"⏸  Not sending: {why}.")
             break
         done_today = sent_today(conn, cfg)

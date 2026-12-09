@@ -142,3 +142,38 @@ def test_list_unsubscribe_header_is_opt_in(settings, smtp_config, cfg):
     msg = sender.build_message(config, on, "x@venue.co.uk", "Hi", "Body")
     assert msg["List-Unsubscribe"] == "<mailto:me@allergenie.test?subject=unsubscribe>"
     assert sender.build_message(config, cfg, "x@venue.co.uk", "Hi", "Body")["List-Unsubscribe"] is None
+
+
+def test_sending_windows_skip_lunch(conn, cfg, mailbox, monkeypatch):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from outreach import appconfig
+    split = appconfig.parse({"sending": {"working_days": [1, 2, 3, 4, 5],
+                                         "working_hours": [["14:30", "16:30"], ["09:30", "11:45"]],
+                                         "min_gap_minutes": 12, "max_gap_minutes": 12}})
+    london = ZoneInfo("Europe/London")
+
+    def at(hm):   # Tuesday 2 June 2026, London time
+        return datetime(2026, 6, 2, *map(int, hm.split(":")), tzinfo=london)
+    assert split.sending.windows() == [("09:30", "11:45"), ("14:30", "16:30")]
+    assert sender.window(split, at("10:00"))[0] and sender.window(split, at("15:00"))[0]
+    shut, why = sender.window(split, at("12:30"))
+    assert not shut and "09:30–11:45, 14:30–16:30" in why and "next window opens at 14:30" in why
+    assert sender.next_opening(split, at("12:30")) == at("14:30")
+    assert sender.next_opening(split, at("16:45")) is None
+    old = appconfig.parse({"sending": {"working_days": [2], "working_hours": ["09:30", "17:00"]}})
+    assert sender.window(old, at("12:30"))[0]                         # the single-window format still works
+    with pytest.raises(ValueError):
+        appconfig.parse({"sending": {"working_hours": ["17:00", "09:30"]}}).sending.windows()
+
+    # A send started in the lunch break waits for the afternoon window, then sends.
+    fake, config = mailbox
+    approved(conn, cfg, 1, email="a@one.co.uk")
+    clock = [at("12:30")]
+    monkeypatch.setattr(sender, "local_now", lambda c, now=None: now.astimezone(london) if now else clock[0])
+
+    def sleep(seconds):
+        clock[0] += timedelta(seconds=seconds)
+    assert sender.run(conn, config, split, sleep=sleep)["sent"] == 1
+    assert at("14:30") <= clock[0] <= at("14:42")
