@@ -29,7 +29,7 @@ from typing import Iterable, Iterator
 
 from outreach import text
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -205,7 +205,7 @@ CREATE INDEX IF NOT EXISTS idx_drafts_email      ON drafts(email);
 # Versions 3 and 4 belonged to the FSA hygiene-register and OpenStreetMap imports, which
 # were removed (Dec 2026, see git history to bring them back). Their tables stay unused:
 # the migrations are kept so schema numbering never goes backwards for databases that
-# already ran them. The next schema change is version 5.
+# already ran them. Version 5 is the next change after them.
 #
 # Version 3: the Food Hygiene Rating register (FSA open data) and links to it.
 MIGRATION_V3 = """
@@ -266,7 +266,21 @@ ALTER TABLE hygiene ADD COLUMN osm_ref      TEXT;
 ALTER TABLE hygiene ADD COLUMN osm_distance REAL;
 """
 
-MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4}
+# Version 5: an audit trail of dead addresses swapped for another one (replacements.py).
+MIGRATION_V5 = """
+CREATE TABLE IF NOT EXISTS email_replacements (
+    id            INTEGER PRIMARY KEY,
+    restaurant_id INTEGER NOT NULL REFERENCES restaurants(id),
+    old_email     TEXT NOT NULL,
+    new_email     TEXT NOT NULL DEFAULT '',   -- '' = no other address found, email cleared
+    new_source    TEXT NOT NULL DEFAULT '',   -- website | facebook
+    reason        TEXT NOT NULL,              -- invalid | no_mx | bounced
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_replacements_lead ON email_replacements(restaurant_id);
+"""
+
+MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5}
 
 # A lead's place in the pipeline, derived from the data (never stored, so it can't
 # drift): new → scored → email_found → drafted → approved → sent → followed_up,
@@ -289,6 +303,23 @@ STATE_SQL = """CASE
 
 STATES = ("new", "scored", "email_found", "drafted", "approved", "sent", "followed_up",
           "replied", "bounced", "unsubscribed", "disqualified")
+
+# Addresses that can't receive mail: the verifier found no such mailbox (invalid) or no
+# mail server for the domain (no_mx), or a send to it hard-bounced. Never drafted,
+# approved or sent to; replacements.py swaps them for another address.
+DEAD_STATUSES = ("invalid", "no_mx")
+# Verified, but existence couldn't be confirmed either way: allowed, with a warning in review.
+UNCONFIRMED_STATUSES = ("catch_all", "error")
+DEAD_EMAILS_SQL = ("SELECT email FROM email_verifications WHERE status IN ('invalid', 'no_mx') "
+                   "UNION SELECT email FROM email_sends WHERE outcome = 'bounced'")
+# Never written to a lead by a scraper: dead, or suppressed (bounced, opted out, removed by hand).
+BAD_EMAILS_SQL = DEAD_EMAILS_SQL + " UNION SELECT email FROM suppressions"
+DEAD_LABELS = {
+    "invalid": "the mail server says this mailbox doesn't exist",
+    "no_mx": "the domain can't receive email (no mail server)",
+    "bounced": "an earlier email to it bounced",
+}
+UNCONFIRMED_NOTE = "couldn't confirm this address exists"
 
 # Qualifies for outreach (not disqualified, or manually included).
 QUALIFIES_SQL = ("(r.manual_status = 'include' OR (r.manual_status != 'exclude' AND r.disqualified = ''))")
@@ -390,6 +421,8 @@ def save_detail(conn: sqlite3.Connection, record: dict) -> None:
     fields = [f for f in RESTAURANT_FIELDS if f not in ("foodyas_url", "email")]
     values = {f: (record.get(f) or "").strip() for f in fields}
     email = norm_email(record.get("email"))
+    if email and bad_reason(conn, email):
+        email = ""
     conn.execute(
         f"""
         INSERT INTO restaurants (foodyas_url, {", ".join(fields)}, email, email_source,
@@ -558,6 +591,35 @@ def record_verification(conn: sqlite3.Connection, email: str, status: str, detai
         "checked_at = excluded.checked_at",
         (norm_email(email), status, detail, now()),
     )
+
+
+def dead_reason(conn: sqlite3.Connection, email: str) -> str:
+    """'invalid' / 'no_mx' / 'bounced' if the address can't receive mail, else ''."""
+    email = norm_email(email)
+    if not email:
+        return ""
+    row = conn.execute("SELECT status FROM email_verifications WHERE email = ? AND status IN ('invalid', 'no_mx')",
+                       (email,)).fetchone()
+    if row:
+        return row["status"]
+    if conn.execute("SELECT 1 FROM email_sends WHERE email = ? AND outcome = 'bounced'", (email,)).fetchone():
+        return "bounced"
+    return ""
+
+
+def bad_reason(conn: sqlite3.Connection, email: str) -> str:
+    """Why a scraper must not give a lead this address ('' = fine): dead or suppressed."""
+    dead = dead_reason(conn, email)
+    if dead:
+        return dead
+    if conn.execute("SELECT 1 FROM suppressions WHERE email = ?", (norm_email(email),)).fetchone():
+        return "suppressed"
+    return ""
+
+
+def verification_status(conn: sqlite3.Connection, email: str) -> str:
+    row = conn.execute("SELECT status FROM email_verifications WHERE email = ?", (norm_email(email),)).fetchone()
+    return row["status"] if row else ""
 
 
 def suppress(conn: sqlite3.Connection, email: str, reason: str = "") -> None:

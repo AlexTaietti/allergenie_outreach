@@ -97,6 +97,9 @@ def problem_with(conn: sqlite3.Connection, draft: sqlite3.Row, cfg: AppConfig,
         return "no address"
     if conn.execute("SELECT 1 FROM suppressions WHERE email = ?", (email,)).fetchone():
         return "address is suppressed"
+    dead = db.dead_reason(conn, email)
+    if dead:
+        return f"dead address: {db.DEAD_LABELS[dead]}"
     outcome = conn.execute("SELECT outcome FROM email_sends WHERE email = ? AND outcome != ''", (email,)).fetchone()
     if outcome:
         return f"address already {outcome['outcome']}"

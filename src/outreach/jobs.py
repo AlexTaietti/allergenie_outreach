@@ -127,8 +127,13 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
             "Clean junk emails, apply the disqualification rules, score fit and flag leads for review. "
             "Run after any scrape.", []),
     JobKind("verify", "Verify emails", ["verify"],
-            "MX + SMTP handshake check. Needs outbound port 25.",
+            "MX + SMTP handshake check. Needs outbound port 25. Leads with a dead address are switched "
+            "to another address found for them (or cleared).",
             [LIMIT, Option("retry_errors", "Retry previous errors", "bool")]),
+    JobKind("replace-dead", "Replace dead emails", ["replace-dead-emails"],
+            "Leads whose address is invalid, has no mail server or bounced get another address found for "
+            "them (website, then Facebook), or have it cleared. Their drafts go back to review.",
+            [Option("dry_run", "Dry run (show what would change)", "bool")]),
     JobKind("draft", "Write drafts", ["draft"],
             "Write tailored emails for the best leads into the review queue. Sends nothing.",
             [Option("limit", "How many", "int", default=20),
@@ -153,7 +158,7 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
 ]}
 
 # Kinds that must never run twice at once.
-EXCLUSIVE = {"send", "foodyas", "facebook", "websites", "verify", "qualify", "draft", "inbox"}
+EXCLUSIVE = {"send", "foodyas", "facebook", "websites", "verify", "replace-dead", "qualify", "draft", "inbox"}
 
 
 class JobRunner:

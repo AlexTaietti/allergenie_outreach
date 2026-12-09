@@ -75,6 +75,7 @@
       {% if r.email %}
         <p><b>{{ r.email }}</b> {{ status_pill(send.status if send) }} {{ status_pill(send.outcome if send) }} {{ status_pill(verification.status if verification) }}
           {% if suppressed %}<span class="pill bad">suppressed</span>{% endif %}</p>
+        {% if dead %}<div class="flash error">Dead address: {{ dead_labels[dead] }}. Nothing will be sent to it. Run “Replace dead emails” on the Jobs page, or type another address.</div>{% endif %}
         {% if send and send.status %}<p class="muted">{{ 'Sent' if send.status == 'sent' else 'Last attempt' }} {{ send.updated_at|when }}{% if send.last_error %} · {{ send.last_error }}{% endif %}{% if send.outcome %} · {{ send.outcome }} {{ send.outcome_at|when }}{% endif %}</p>{% endif %}
         <form method="post" action="{{ url_for('restaurant_outcome', pk=r.id) }}" class="inline">
           {{ csrf() }}<span class="muted small">Mark:</span>
@@ -86,6 +87,12 @@
         <p>{{ email_actions(r.email, suppressed, request.path) }}</p>
       {% else %}
         <p class="muted">No email yet.</p>
+      {% endif %}
+      {% if replaced %}
+        <h3>Address changes</h3>
+        <ul class="plain small">{% for c in replaced %}
+          <li>{{ c.created_at|when }}: {{ c.old_email }} <span class="muted">({{ c.reason|replace('_', ' ') }})</span> → {{ c.new_email or 'none found, cleared' }}{% if c.new_source %} <span class="muted">from {{ c.new_source }}</span>{% endif %}</li>
+        {% endfor %}</ul>
       {% endif %}
       <h3>Drafts</h3>
       <ul class="plain">

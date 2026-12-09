@@ -358,9 +358,11 @@ def eligible_leads(conn: sqlite3.Connection, *, limit: int | None = None, min_ti
     sql = (f"SELECT r.* FROM restaurants r WHERE r.email != '' AND r.final_score IS NOT NULL AND {db.QUALIFIES_SQL} "
            f"AND r.fit_tier IN ({','.join('?' * len(tiers))}) "
            "AND r.email NOT IN (SELECT email FROM suppressions) "
+           f"AND r.email NOT IN ({db.DEAD_EMAILS_SQL}) "
            "AND r.email NOT IN (SELECT email FROM email_sends WHERE status = 'sent') "
+           # A draft to an old, dead address doesn't count: the business can be emailed at its new one.
            "AND NOT EXISTS (SELECT 1 FROM drafts d WHERE (d.restaurant_id = r.id OR d.email = r.email) "
-           "                AND d.status != 'rejected') "
+           f"                AND d.status != 'rejected' AND (d.email = r.email OR d.email NOT IN ({db.DEAD_EMAILS_SQL}))) "
            "AND r.email NOT IN (SELECT email FROM restaurants WHERE do_not_contact = 1 AND email != '') "
            "AND r.do_not_contact = 0")
     params: list = list(tiers)
@@ -374,10 +376,11 @@ def eligible_leads(conn: sqlite3.Connection, *, limit: int | None = None, min_ti
     rows = [dict(r) for r in conn.execute(sql, params)]
 
     taken_domains = {text.email_domain(e) for (e,) in conn.execute(
-        "SELECT email FROM drafts WHERE status != 'rejected' AND email != ''") if not text.is_free_email(e)}
+        f"SELECT email FROM drafts WHERE status != 'rejected' AND email != '' AND email NOT IN ({db.DEAD_EMAILS_SQL})")
+        if not text.is_free_email(e)}
     taken_names = {n for (n,) in conn.execute(
         "SELECT r.normalised_name FROM drafts d JOIN restaurants r ON r.id = d.restaurant_id "
-        "WHERE d.status != 'rejected' AND r.normalised_name != ''")}
+        f"WHERE d.status != 'rejected' AND r.normalised_name != '' AND d.email NOT IN ({db.DEAD_EMAILS_SQL})")}
     out = []
     for r in rows:
         domain = "" if text.is_free_email(r["email"]) else text.email_domain(r["email"])
@@ -465,6 +468,8 @@ def approve(conn: sqlite3.Connection, draft_id: int, cfg: AppConfig) -> list[str
     if row["kind"] != "form":
         if not row["email"]:
             errors.append("no email address")
+        elif db.dead_reason(conn, row["email"]):
+            errors.append(f"dead address: {db.DEAD_LABELS[db.dead_reason(conn, row['email'])]}")
         if lead["business_type"] in ("sole_trader", "partnership"):
             errors.append("sole trader/partnership: PECR needs prior consent")
     if errors:

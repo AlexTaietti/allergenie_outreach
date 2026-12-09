@@ -145,10 +145,8 @@ def contact_links(page: str, base: str, limit: int = EXTRA_PAGES) -> list[str]:
     return out[:limit]
 
 
-def best_email(emails: set[str] | list[str], site: str) -> str:
-    """The site's own domain first, then a role prefix (info@, hello@…), then shortest."""
-    if not emails:
-        return ""
+def rank_emails(emails: set[str] | list[str], site: str) -> list[str]:
+    """Best first: the site's own domain, then a role prefix (info@, hello@…), then shortest."""
     host = text.site_host(site)
     stem = host.split(".")[0]
 
@@ -158,7 +156,12 @@ def best_email(emails: set[str] | list[str], site: str) -> str:
         good = local in GOOD_PREFIX or local.startswith(GOOD_PREFIX)
         return (0 if own else 1, 0 if good else 1, len(e), e)
 
-    return sorted(emails, key=rank)[0]
+    return sorted(emails, key=rank)
+
+
+def best_email(emails: set[str] | list[str], site: str) -> str:
+    ranked = rank_emails(emails, site)
+    return ranked[0] if ranked else ""
 
 
 PHONE_RE = re.compile(r"(?:(?:\+44\s?|0)(?:\d\s?){9,10})")
@@ -321,13 +324,18 @@ def apply_result(conn: sqlite3.Connection, website: str, result: dict) -> int:
     with db.transaction(conn):
         db.record_website_attempt(conn, site, result["emails"], result["phones"], status=result["status"],
                                   best=result["best"], found_on=result["found_on"], findings=result["findings"])
+        # Never hand a lead an address known not to work (or that's suppressed): use the next best.
+        best = result["best"]
+        if best and db.bad_reason(conn, best):
+            best = next((e for e in rank_emails(result["emails"], site)
+                         if text.plausible_email(e) and not db.bad_reason(conn, e)), "")
         host = key.split("/")[0]
         for row in conn.execute("SELECT id, website, email, phone FROM restaurants "
                                 "WHERE website LIKE ?", (f"%{host}%",)).fetchall():
             if db.website_key(text.clean_website(row["website"])) != key:
                 continue
-            if result["best"] and not row["email"]:
-                db.set_email(conn, row["id"], result["best"], "website")
+            if best and not row["email"]:
+                db.set_email(conn, row["id"], best, "website")
                 filled += 1
             if result["phones"] and not row["phone"]:
                 conn.execute("UPDATE restaurants SET phone = ?, updated_at = ? WHERE id = ?",

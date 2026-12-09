@@ -87,7 +87,28 @@ run (exit code 2). Respect Facebook's terms.
 
 MX lookup plus SMTP `RCPT TO` check for every unverified address. Sends nothing.
 Results: `valid`, `invalid`, `catch_all`, `no_mx`, `error`. Options: `--limit N`,
-`--retry-errors`, `--status`. Port 25 is blocked on many home ISPs.
+`--retry-errors`, `--status`. Port 25 is blocked on many home ISPs. If a server
+refuses our `MAIL FROM`, the result is `error` (retry later), never `invalid`.
+
+- **Dead** (`invalid`, `no_mx`, or a hard bounce): never drafted, approved or sent.
+  Each lead using the address is switched straight away to the next usable address
+  found for that business (its website's other addresses, then its Facebook
+  page's), skipping dead, suppressed and unrelated-domain addresses. The new address
+  is verified in the same run. With no alternative, the lead's email is cleared.
+  Its unsent first-email drafts follow the new address and go back to **To review**
+  (approved ones are un-approved), with a note saying what changed. The lead page
+  lists every change under "Address changes".
+- **Unconfirmed** (`catch_all`, `error`): still allowed, with a warning in the
+  review queue ("couldn't confirm this address exists").
+
+The review queue shows each draft's verification next to the address.
+
+### `outreach replace-dead-emails [--dry-run]`
+
+Does the same replacement for every dead address still on a lead (e.g. ones
+verified before this existed). It also happens on its own after `verify`,
+`inbox` and the lead page's **Bounced** button. Web: Jobs → Replace dead emails.
+Scrapers never give a lead a dead or suppressed address.
 
 ---
 
@@ -198,8 +219,8 @@ working days, at most `daily_limit` a day, spacing emails `min_gap_minutes`–
 `max_gap_minutes` apart, so leave the run going. It pauses if hard bounces
 exceed `max_bounce_rate`. Follow-ups thread onto the first email (`Re:`,
 `In-Reply-To`, `References`). Each draft is re-checked just before sending:
-suppressed, opted out, bounced, already emailed, do-not-contact, disqualified
-since, or a sole trader/partnership → blocked.
+suppressed, opted out, bounced, dead address (`invalid` / `no_mx`), already
+emailed, do-not-contact, disqualified since, or a sole trader/partnership → blocked.
 
 | Flag | Description |
 |------|-------------|
@@ -215,7 +236,8 @@ Nothing is recorded.
 ### `outreach inbox [--days N]`
 
 Reads the mailbox over IMAP, read-only (nothing is marked as read). A hard bounce
-(5.x.x) is recorded as **bounced** and suppressed. A reply to one of our emails
+(5.x.x) is recorded as **bounced** and suppressed, and the lead is switched to
+another address found for it (see `verify`), so it can be drafted again. A reply to one of our emails
 is recorded as **replied**. A reply asking to stop ("unsubscribe", "remove me",
 "not interested"…) is recorded as **unsubscribed** and suppressed immediately.
 Auto-replies and soft bounces are ignored. The first run looks back `--days`

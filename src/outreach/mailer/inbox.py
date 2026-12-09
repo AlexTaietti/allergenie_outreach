@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from email.message import Message
 from email.utils import parseaddr
 
-from outreach import db
+from outreach import db, replacements
 from outreach.mailer.config import SmtpConfig
 
 log = logging.getLogger("outreach.inbox")
@@ -118,6 +118,11 @@ def process(conn: sqlite3.Connection, messages: list[Message]) -> dict:
                 if not current or current["outcome"] in ("", "replied"):
                     db.record_outcome(conn, address, kind)
                     log.info(f"  {kind:12s} {address}")
+                    if kind == "bounced":
+                        changes = replacements.replace_address(conn, address, "bounced")
+                        replacements.log_changes(changes)
+                        if changes:
+                            counts["address_changed"] = counts.get("address_changed", 0) + len(changes)
             if kind:
                 counts[kind] = counts.get(kind, 0) + 1
     return counts

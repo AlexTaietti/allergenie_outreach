@@ -7,7 +7,10 @@ Each address is tagged:
   no_mx      domain has no MX records
   error      connection/timeout/temporary failure (retry with --retry-errors)
 
-`invalid` and `no_mx` addresses are skipped by the sender by default.
+`invalid` and `no_mx` addresses are dead: they're never drafted, approved or
+sent to, and each lead using one is switched to another address found for it
+(see replacements.py). `catch_all` and `error` addresses can still be used, with
+a warning in the review queue.
 
 Outbound port 25 is blocked on many home ISPs, which makes everything come
 back as `error`. Run from a server if that happens.
@@ -23,7 +26,7 @@ import sqlite3
 import string
 import time
 
-from outreach import db
+from outreach import db, replacements
 
 log = logging.getLogger("outreach.verify")
 
@@ -64,7 +67,12 @@ def verify_email(email: str) -> tuple[str, str]:
             smtp = smtplib.SMTP(timeout=SMTP_TIMEOUT)
             smtp.connect(mx, 25)
             smtp.ehlo(HELO_DOMAIN)
-            smtp.mail(f"verify@{HELO_DOMAIN}")
+            mail_code, mail_msg = smtp.mail(f"verify@{HELO_DOMAIN}")
+            if mail_code != 250:
+                # The server refused our sender, so RCPT TO answers would say nothing
+                # about the mailbox (and could wrongly read as "invalid").
+                smtp.quit()
+                return "error", f"{mx} refused MAIL FROM {mail_code}: {mail_msg.decode(errors='replace')}"
             code, msg = smtp.rcpt(email)
             msg = msg.decode(errors="replace")
             fake = "".join(random.choices(string.ascii_lowercase, k=12)) + f"@{domain}"
@@ -122,8 +130,13 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, retry_errors: boo
             status, detail = verify_email(em)
             with db.transaction(conn):
                 db.record_verification(conn, em, status, detail)
+                changes = replacements.replace_address(conn, em, status) if status in db.DEAD_STATUSES else []
             counts[status] = counts.get(status, 0) + 1
             log.info(f"  {marks[status]} {detail}")
+            replacements.log_changes(changes)
+            for c in changes:  # check the replacement in this run too
+                if c["new"] and c["new"] not in emails and not db.verification_status(conn, c["new"]):
+                    emails.append(c["new"])
             if i < len(emails):
                 time.sleep(DEFAULT_DELAY + random.uniform(0, 0.5))
     except KeyboardInterrupt:

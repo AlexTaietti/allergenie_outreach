@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from outreach import appconfig, db, drafts, export, qualify, text
+from outreach import appconfig, db, drafts, export, qualify, replacements, text
 from outreach.jobs import JOB_KINDS, JobError, JobRunner
 from outreach.mailer import sender
 from outreach.mailer.config import ConfigError, load_config
@@ -262,6 +262,9 @@ def create_app(settings: Settings | None = None) -> Flask:
             "web_attempt": attempt_for(conn, r["website"]) if r["website"] else None,
             "fb_attempt": one("SELECT * FROM fb_attempts WHERE fb_id = ?", r["restaurant_id"]) if r["restaurant_id"] else None,
             "candidates": candidate_emails(conn, r["website"]) if r["website"] else [],
+            "dead": db.dead_reason(conn, email) if email else "",
+            "dead_labels": db.DEAD_LABELS,
+            "replaced": replacements.history(conn, pk),
             "drafts": conn.execute("SELECT * FROM drafts WHERE restaurant_id = ? ORDER BY id DESC", (pk,)).fetchall(),
             "fields": db.EDITABLE_FIELDS,
             "business_types": db.BUSINESS_TYPES,
@@ -349,15 +352,22 @@ def create_app(settings: Settings | None = None) -> Flask:
         if not r or not r["email"]:
             abort(400)
         outcome = request.form.get("outcome", "")
+        changes = []
         with db.transaction(conn):
             if outcome == "clear":
                 db.clear_outcome(conn, r["email"])
             elif outcome in db.OUTCOMES:
                 db.record_outcome(conn, r["email"], outcome)
+                if outcome == "bounced":
+                    changes = replacements.replace_address(conn, r["email"], "bounced")
             else:
                 abort(400)
+        mine = next((c for c in changes if c["restaurant_id"] == pk), None)
         flash("Outcome cleared." if outcome == "clear" else f"Marked {outcome}."
-              + (" The address is suppressed." if outcome in ("unsubscribed", "bounced") else ""), "ok")
+              + (" The address is suppressed." if outcome in ("unsubscribed", "bounced") else "")
+              + (f" Switched to {mine['new']} (from its {mine['source']}): check it before approving."
+                 if mine and mine["new"] else " No other address was found for it; its email is cleared."
+                 if mine else ""), "ok")
         return redirect(back(url_for("restaurant", pk=pk)))
 
     # ── Review queue ──────────────────────────────────────────────────────────
@@ -377,7 +387,10 @@ def create_app(settings: Settings | None = None) -> Flask:
         total = conn.execute(f"SELECT COUNT(*) FROM drafts d WHERE {' AND '.join(where)}", params).fetchone()[0]
         rows = conn.execute(f"""
             SELECT d.*, r.name, r.city, r.category, r.final_score, r.fit_tier, r.fit_reasons, r.business_type,
-                   r.website, r.email_source
+                   r.website, r.email_source,
+                   (SELECT status FROM email_verifications v WHERE v.email = d.email) AS verification,
+                   (SELECT detail FROM email_verifications v WHERE v.email = d.email) AS verification_detail,
+                   EXISTS (SELECT 1 FROM email_sends s WHERE s.email = d.email AND s.outcome = 'bounced') AS bounced
             FROM drafts d JOIN restaurants r ON r.id = d.restaurant_id
             WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ? OFFSET ?""",
             [*params, REVIEW_PAGE_SIZE, (page - 1) * REVIEW_PAGE_SIZE]).fetchall()
@@ -402,6 +415,7 @@ def create_app(settings: Settings | None = None) -> Flask:
                 findings, _ = drafts._context(conn, lead)
                 briefs[row["id"]] = drafts.brief(lead, dict(row), c, findings)
         return render_template("review.html", rows=rows, total=total, page=page, briefs=briefs,
+                               dead_labels=db.DEAD_LABELS, unconfirmed_note=db.UNCONFIRMED_NOTE,
                                pages=max(1, ceil(total / REVIEW_PAGE_SIZE)), status=status, kind=kind,
                                counts=counts, sending=sending, mailbox_error=mailbox_error,
                                kinds=JOB_KINDS, followups_due=followups_due, cfg=c)

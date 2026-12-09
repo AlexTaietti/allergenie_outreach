@@ -405,6 +405,10 @@ def run(conn: sqlite3.Connection, *, delay: float = DEFAULT_DELAY, limit: int | 
                     email = ""
                 with db.transaction(conn):
                     db.record_fb_attempt(conn, fb_id, email, status if status != "found" or email else "no_email")
+                    bad = db.bad_reason(conn, email) if email else ""
+                    if bad:
+                        log.info(f"  ✗  {email}: not used ({bad})")
+                        email = ""
                     if email:
                         db.set_email(conn, row["id"], email, "facebook")
                     if status in ("deleted", "age_gated"):

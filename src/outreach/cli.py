@@ -94,6 +94,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--retry-errors", action="store_true", help="re-check addresses that errored")
     s.add_argument("--status", action="store_true", help="print counts and exit")
 
+    s = sub.add_parser("replace-dead-emails",
+                       help="swap invalid / no-MX / bounced addresses for another one found for the lead")
+    s.add_argument("--dry-run", action="store_true", help="show what would change; change nothing")
+
     s = sub.add_parser("send", help="send APPROVED drafts, spread through working hours, within the daily limit")
     s.add_argument("--max", type=_positive_int, dest="max_sends", help="stop after N emails this run")
     s.add_argument("--dry-run", action="store_true", help="show what would be sent now; send nothing")
@@ -196,6 +200,10 @@ def dispatch(args, settings, conn) -> int | None:
                 print(f"  {status:10s} {n}")
         else:
             verify.run(conn, limit=args.limit, retry_errors=args.retry_errors)
+
+    elif cmd == "replace-dead-emails":
+        from outreach import replacements
+        replacements.run(conn, dry_run=args.dry_run)
 
     elif cmd == "clear-imported-sends":
         counts = db.send_record_counts(conn)
