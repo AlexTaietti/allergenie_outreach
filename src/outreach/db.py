@@ -633,6 +633,23 @@ def mark_answered(conn: sqlite3.Connection, restaurant_pk: int) -> int:
 
 
 WAITING_REPLIES_SQL = "SELECT * FROM replies WHERE kind = 'replied' AND answered_at = ''"
+# Replies the inbox read as an opt-out, not yet looked at by a person.
+OPTOUTS_TO_CHECK_SQL = "SELECT * FROM replies WHERE kind = 'unsubscribed' AND answered_at = ''"
+
+
+def undo_optout(conn: sqlite3.Connection, reply_id: int) -> str:
+    """A reply wrongly read as an opt-out ("not right now, maybe in spring"): lift the
+    suppression it caused, record it as a reply instead, and put it in the answer queue.
+    Returns the address."""
+    row = conn.execute("SELECT email FROM replies WHERE id = ?", (reply_id,)).fetchone()
+    if not row:
+        return ""
+    email = row["email"]
+    conn.execute("DELETE FROM suppressions WHERE email = ? AND reason = 'unsubscribed'", (email,))
+    conn.execute("UPDATE email_sends SET outcome = 'replied', outcome_at = ? WHERE email = ? AND outcome = 'unsubscribed'",
+                 (now(), email))
+    conn.execute("UPDATE replies SET kind = 'replied', answered_at = '' WHERE id = ?", (reply_id,))
+    return email
 
 
 # ── Email state ───────────────────────────────────────────────────────────────

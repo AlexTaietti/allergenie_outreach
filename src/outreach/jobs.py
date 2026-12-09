@@ -260,6 +260,68 @@ class JobRunner:
         return data.decode("utf-8", errors="replace"), offset + len(data)
 
 
+class InboxWatcher:
+    """While the web UI runs, start a "Check inbox" job every `check_every_minutes`
+    (config [inbox]; 0 = off), so replies show up without anyone remembering to look.
+    It only starts when IMAP is configured, and never while another inbox job runs."""
+
+    TICK = 60  # seconds between "is it due?" checks
+
+    def __init__(self, runner: JobRunner, settings: Settings):
+        self.runner, self.settings = runner, settings
+        self._stop = threading.Event()
+
+    def start(self) -> "InboxWatcher":
+        threading.Thread(target=self._loop, daemon=True, name="inbox-watcher").start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.check()
+            except Exception:  # noqa: BLE001 — never take the web UI down
+                pass
+            self._stop.wait(self.TICK)
+
+    def interval_minutes(self) -> int:
+        from outreach import appconfig
+        return appconfig.load(self.settings.app_config_path).inbox.check_every_minutes
+
+    def configured(self) -> bool:
+        from outreach.mailer.config import ConfigError, load_config
+        try:
+            host = load_config(self.settings, create=False).imap["host"] or ""
+        except ConfigError:
+            return False
+        return bool(host) and "yourprovider" not in host
+
+    def due(self) -> bool:
+        minutes = self.interval_minutes()
+        if minutes <= 0 or not self.configured():
+            return False
+        conn = self.runner._conn()
+        try:
+            last = conn.execute("SELECT MAX(started_at) FROM jobs WHERE kind = 'inbox'").fetchone()[0]
+            if not last:
+                return True
+            return conn.execute("SELECT julianday('now') - julianday(?) >= ? / 1440.0",
+                                (last, minutes)).fetchone()[0] == 1
+        finally:
+            conn.close()
+
+    def check(self) -> int | None:
+        """Start an inbox job if one is due. Returns its id, or None."""
+        if not self.due():
+            return None
+        try:
+            return self.runner.start("inbox", lambda name: None)
+        except JobError:   # one is already running
+            return None
+
+
 def _pid_alive(pid: int | None) -> bool:
     if not pid:
         return False

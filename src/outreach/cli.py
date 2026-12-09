@@ -275,8 +275,10 @@ def dispatch(args, settings, conn) -> int | None:
             log.info(f"✅ {len(emails)} emails written to {out}")
 
     elif cmd == "web":
+        from outreach.jobs import InboxWatcher
         from outreach.web import create_app
         app = create_app(settings)
+        InboxWatcher(app.extensions["job_runner"], settings).start()
         log.info(f"Web interface on http://{args.host}:{args.port}")
         app.run(host=args.host, port=args.port, debug=args.debug, use_reloader=False, threaded=True)
 

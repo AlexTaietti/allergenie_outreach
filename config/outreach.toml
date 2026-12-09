@@ -74,6 +74,11 @@ competitor_markers = [
   "choose your allergens", "allergy filter", "dietary filter",
 ]
 
+[inbox]
+# While the web UI is running, check the mailbox for replies, bounces and opt-outs this
+# often (needs IMAP_HOST in config/smtp.txt). 0 = only when you start "Check inbox".
+check_every_minutes = 30
+
 [replies]
 # Paragraphs offered on the Replies page when you answer someone. The built-in ones are
 # "Price", "Demo", "Setup", "Several sites", "Seasonal / off-season", "Book a call" and

@@ -377,6 +377,17 @@ def create_app(settings: Settings | None = None) -> Flask:
             conn.execute("UPDATE replies SET answered_at = ? WHERE id = ?", (db.now(), reply_id))
         return redirect(back(url_for("replies_page")))
 
+    @app.post("/replies/<int:reply_id>/optout")
+    def reply_optout(reply_id: int):
+        conn = get_db()
+        with db.transaction(conn):
+            if request.form.get("action") == "undo":
+                email = db.undo_optout(conn, reply_id)
+                flash(f"{email} is no longer suppressed; the reply is now waiting for an answer.", "ok")
+            else:
+                conn.execute("UPDATE replies SET answered_at = ? WHERE id = ?", (db.now(), reply_id))
+        return redirect(back(url_for("replies_page")))
+
     @app.get("/replies")
     def replies_page():
         conn = get_db()
@@ -402,7 +413,12 @@ def create_app(settings: Settings | None = None) -> Flask:
             "AND x.answered_at != '' GROUP BY r.id ORDER BY last_reply DESC").fetchall()
         counts = dict(conn.execute("SELECT deal_stage, COUNT(*) FROM restaurants WHERE deal_stage != '' "
                                    "GROUP BY deal_stage").fetchall())
+        optouts = conn.execute(
+            f"SELECT o.*, r.name, r.city FROM ({db.OPTOUTS_TO_CHECK_SQL}) o "
+            "LEFT JOIN restaurants r ON r.id = o.restaurant_id ORDER BY o.received_at").fetchall()
+        last_inbox = conn.execute("SELECT MAX(started_at) FROM jobs WHERE kind = 'inbox'").fetchone()[0]
         return render_template("replies.html", waiting=waiting, briefs=briefs, deals=deals, unstaged=unstaged,
+                               optouts=optouts, last_inbox=last_inbox, inbox_every=c.inbox.check_every_minutes,
                                counts=counts, snippets=replies.snippets(c), today=date.today().isoformat())
 
     @app.post("/restaurants/<int:pk>/outcome")

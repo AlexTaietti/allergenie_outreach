@@ -5,7 +5,9 @@
 <h1>Replies</h1>
 <p class="muted">Replies arrive here when <b>Check inbox</b> runs. Answer quickly: a fast answer is the best way to turn
   a reply into a customer. Use <b>Copy brief for Claude</b> to draft the answer in a chat, then send it from your mailbox.
-  Setting a stage marks the reply as answered.</p>
+  Setting a stage marks the reply as answered.
+  {% if inbox_every %}While this page's server runs, the inbox is checked every {{ inbox_every }} minutes{% else %}Automatic inbox checks are off{% endif %}
+  (last check: {{ last_inbox|when if last_inbox else 'never' }}).</p>
 
 <p>{% for key, label in deal_stages.items() %}<span class="stat-inline"><b>{{ counts.get(key, 0) }}</b> {{ label|lower }}</span>{% endfor %}</p>
 
@@ -36,6 +38,24 @@
     {% else %}
       <p class="muted">Nothing waiting.</p>
     {% endfor %}
+
+    {% if optouts %}
+      <h2>Read as opt-outs: check them <span class="pill warn">{{ optouts|length }}</span></h2>
+      <p class="muted small">These replies were suppressed automatically. If one isn't really an opt-out
+        (“not right now, maybe in spring”), undo it: the address is un-suppressed and the reply waits for an answer.</p>
+      {% for o in optouts %}
+        <article class="card">
+          <header>{% if o.restaurant_id %}<a href="{{ url_for('restaurant', pk=o.restaurant_id) }}"><b>{{ o.name }}</b></a>{% else %}<b>{{ o.email }}</b>{% endif %}
+            <span class="muted small">· {{ o.email }} · {{ o.received_at|when }}</span></header>
+          <pre class="email">{{ o.body or o.subject }}</pre>
+          <form method="post" action="{{ url_for('reply_optout', reply_id=o.id) }}" class="actions">
+            {{ csrf() }}<input type="hidden" name="next" value="{{ request.full_path }}">
+            <button name="action" value="keep" class="small">Yes, an opt-out</button>
+            <button name="action" value="undo" class="small primary">Not an opt-out: undo</button>
+          </form>
+        </article>
+      {% endfor %}
+    {% endif %}
 
     <h2>In progress</h2>
     {% if deals %}

@@ -48,6 +48,11 @@ class Drafts:
 
 
 @dataclass(frozen=True)
+class Inbox:
+    check_every_minutes: int = 30   # while the web UI runs; 0 = only when you start it
+
+
+@dataclass(frozen=True)
 class Qualify:
     # Small chains are good leads (one fixed price, no per-site fee); a business with more
     # sites than this on Foodyas is a large chain (a venue listed twice counts once).
@@ -66,6 +71,7 @@ class AppConfig:
     sending: Sending = field(default_factory=Sending)
     qualify: Qualify = field(default_factory=Qualify)
     drafts: Drafts = field(default_factory=Drafts)
+    inbox: Inbox = field(default_factory=Inbox)
     tiers: dict = field(default_factory=lambda: {"A": 9, "B": 6})
     replies: dict = field(default_factory=dict)   # snippet title → text (overrides the built-in ones)
 
@@ -95,6 +101,7 @@ def parse(data: dict) -> AppConfig:
         sending=_section(Sending, data.get("sending", {})),
         qualify=_section(Qualify, data.get("qualify", {})),
         drafts=_section(Drafts, data.get("drafts", {})),
+        inbox=_section(Inbox, data.get("inbox", {})),
         tiers=data.get("tiers", {"A": 9, "B": 6}),
         replies={str(k): str(v) for k, v in data.get("replies", {}).items()},
     )

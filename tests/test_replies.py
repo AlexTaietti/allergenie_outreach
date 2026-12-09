@@ -77,3 +77,38 @@ def test_replies_page_and_stage_form(conn, cfg, settings, sent_lead, monkeypatch
     page = client.get("/replies").get_data(as_text=True)
     assert "Nothing waiting." in page and "send menu" in page
     assert "Conversation" in client.get(f"/restaurants/{sent_lead}").get_data(as_text=True)
+
+
+def test_inbox_watcher_runs_when_due(settings, conn, monkeypatch):
+    from outreach.jobs import InboxWatcher, JobRunner
+    runner = JobRunner(settings)
+    started = []
+    monkeypatch.setattr(runner, "start", lambda kind, form: started.append(kind) or 1)
+    watcher = InboxWatcher(runner, settings)
+    assert watcher.check() is None and started == []                  # no IMAP configured
+    settings.smtp_config.parent.mkdir(parents=True, exist_ok=True)
+    settings.smtp_config.write_text("SMTP_HOST=smtp.test\nSMTP_PORT=587\nSMTP_USER=me@test\nSMTP_PASS=x\n"
+                                    "IMAP_HOST=imap.test\n")
+    assert watcher.check() == 1 and started == ["inbox"]               # never checked: due now
+    with db.transaction(conn):
+        conn.execute("INSERT INTO jobs (kind, argv, status, log_path, started_at) "
+                     "VALUES ('inbox', '[]', 'succeeded', '', ?)", (db.now(),))
+    assert watcher.check() is None                                     # checked a moment ago
+    with db.transaction(conn):
+        conn.execute("UPDATE jobs SET started_at = datetime('now', '-31 minutes')")
+    assert watcher.check() == 1
+
+
+def test_undo_a_wrong_optout(conn, sent_lead, settings, cfg, monkeypatch):
+    from tests.test_web import csrf
+    monkeypatch.setattr("outreach.appconfig.load", lambda path: cfg)
+    inbox.process(conn, [reply("Not interested right now, maybe in spring", Message_ID="<o1@venue>")])
+    assert conn.execute("SELECT COUNT(*) FROM suppressions").fetchone()[0] == 1
+    client = create_app(settings).test_client()
+    assert "Read as opt-outs" in client.get("/replies").get_data(as_text=True)
+    rid = conn.execute("SELECT id FROM replies").fetchone()[0]
+    client.post(f"/replies/{rid}/optout", data={"csrf": csrf(client), "action": "undo"})
+    assert conn.execute("SELECT COUNT(*) FROM suppressions").fetchone()[0] == 0
+    assert conn.execute("SELECT outcome FROM email_sends").fetchone()[0] == "replied"
+    page = client.get("/replies").get_data(as_text=True)
+    assert "Read as opt-outs" not in page and "maybe in spring" in page                # now waiting for an answer

@@ -270,6 +270,11 @@ with that business; a bounce doesn't). The first run looks back `--days`
 The words of each reply and opt-out (without the quoted email) are kept for the
 **Replies** page.
 
+While `outreach web` runs, it checks the inbox by itself every `check_every_minutes`
+(`[inbox]` in `config/outreach.toml`, default 30; `0` turns it off). It only does so
+when `IMAP_HOST` is filled in, and never while another inbox check is running. The
+Replies page shows when the last check ran.
+
 ### Replies page (web UI)
 
 Everything after a reply, so it turns into a customer instead of getting lost:
@@ -279,6 +284,10 @@ Everything after a reply, so it turns into a customer instead of getting lost:
   the reply, the business's details and the product facts (price, plan limits,
   freeze, demo link) for drafting your answer in a chat. Send the answer from your
   mailbox, then mark it answered.
+- **Read as opt-outs**: replies the inbox suppressed as opt-outs, until you've looked
+  at them. "Not interested right now, maybe in spring" reads as an opt-out; **Not an
+  opt-out: undo** lifts the suppression, records it as a reply and moves it to
+  Waiting for an answer.
 - **Stage** per lead: Interested → Call/demo booked → Setting up → Customer, or Not
   now / Not interested, with a date and a note for the next step. Setting a stage
   marks the lead's replies as answered. Overdue next steps are highlighted. The same
