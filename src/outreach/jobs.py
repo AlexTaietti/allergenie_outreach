@@ -122,6 +122,7 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
             [Option("limit", "Pages this run", "int", default=40), CITY,
              Option("delay", "Seconds between pages", "float", default=10),
              Option("retry_failed", "Retry pages that had no email", "bool"),
+             Option("activity", "Instead: check how recently A/B leads with an email posted", "bool"),
              Option("use_chrome", "Use my logged-in Chrome (closes Chrome; account may be flagged)", "bool")]),
     JobKind("qualify", "Qualify & score", ["qualify"],
             "Clean junk emails, apply the disqualification rules, score fit and flag leads for review. "

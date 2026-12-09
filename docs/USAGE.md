@@ -84,7 +84,18 @@ run (exit code 2). Respect Facebook's terms.
 | `--delay S` | 10 | Seconds between pages, ±30% |
 | `--city NAME` | all | Only this city |
 | `--retry-failed` | off | Re-visit pages that had no email |
+| `--activity` | off | Instead of emails: record the latest post date (see below) |
 | `--use-chrome` | off | Use your installed Chrome with your logged-in profile. **Kills running Chrome first**, and risks that account being flagged. |
+
+**Activity check (`--activity`).** Opens the main page of each tier A/B lead that has
+an email, hasn't been contacted and has no post date yet (best first, one visit per
+page) and records the newest post date it can see. It counts towards the same ~40
+page loads. Run `qualify` afterwards: a post within 3 months scores +2, 3–12 months
+0, older −2. Only a timestamp shown on its own counts ("3d", "Yesterday at 18:05",
+"5 March"), never a date mentioned in text, and future dates (events) are ignored.
+Logged out, Facebook sometimes hides post dates; the result is then "no date" rather
+than a guess. Pages are checked once; an older date never replaces a newer one. Web:
+Jobs → Scrape Facebook → tick "check how recently … posted".
 
 ### `outreach verify`
 

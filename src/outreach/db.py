@@ -29,7 +29,7 @@ from typing import Iterable, Iterator
 
 from outreach import text
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -280,7 +280,17 @@ CREATE TABLE IF NOT EXISTS email_replacements (
 CREATE INDEX IF NOT EXISTS idx_email_replacements_lead ON email_replacements(restaurant_id);
 """
 
-MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5}
+# Version 6: Facebook activity checks (the date of a page's latest post).
+MIGRATION_V6 = """
+CREATE TABLE IF NOT EXISTS fb_activity (
+    fb_id      TEXT PRIMARY KEY,
+    last_post  TEXT NOT NULL DEFAULT '',   -- YYYY-MM-DD, '' = no date found
+    status     TEXT NOT NULL,              -- found | no_date | age_gated | deleted
+    checked_at TEXT NOT NULL
+);
+"""
+
+MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5, 6: MIGRATION_V6}
 
 # A lead's place in the pipeline, derived from the data (never stored, so it can't
 # drift): new → scored → email_found → drafted → approved → sent → followed_up,
@@ -530,6 +540,25 @@ def record_fb_attempt(conn: sqlite3.Connection, fb_id: str, email: str, status: 
         "status = excluded.status",
         (fb_id, norm_email(email), now(), status),
     )
+
+
+def record_fb_activity(conn: sqlite3.Connection, fb_id: str, last_post: str, status: str) -> int:
+    """Store a Facebook activity check and copy a found date onto every lead with that page
+    (unless the lead already has a later one). Returns leads updated."""
+    conn.execute(
+        "INSERT INTO fb_activity (fb_id, last_post, status, checked_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(fb_id) DO UPDATE SET last_post = excluded.last_post, status = excluded.status, "
+        "checked_at = excluded.checked_at", (fb_id, last_post, status, now()))
+    changed = 0
+    if last_post:
+        changed += conn.execute(
+            "UPDATE restaurants SET last_post = ?, updated_at = ? WHERE restaurant_id = ? "
+            "AND (last_post = '' OR last_post GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND last_post < ?)",
+            (last_post, now(), fb_id, last_post)).rowcount
+    if status in ("deleted", "age_gated"):
+        changed += conn.execute("UPDATE restaurants SET social_status = ?, updated_at = ? "
+                                "WHERE restaurant_id = ? AND social_status = ''", (status, now(), fb_id)).rowcount
+    return changed
 
 
 # ── Email state ───────────────────────────────────────────────────────────────

@@ -72,6 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="pages this run (default 40: logged out, the login wall comes after ~45–50)")
     s.add_argument("--city", help="only restaurants in this city")
     s.add_argument("--retry-failed", action="store_true", help="re-visit pages that had no email")
+    s.add_argument("--activity", action="store_true",
+                   help="instead: record the latest post date for A/B leads with an email, before emailing them")
     s.add_argument("--use-chrome", action="store_true",
                    help="use your installed Chrome + logged-in profile (KILLS running Chrome first; "
                         "risks that account being flagged)")
@@ -190,8 +192,13 @@ def dispatch(args, settings, conn) -> int | None:
                         include_with_email=args.include_with_email)
         elif args.source == "facebook":
             from outreach.scrapers import facebook
-            facebook.run(conn, delay=args.delay, limit=args.limit, city=args.city,
-                         retry_failed=args.retry_failed, use_chrome=args.use_chrome)
+            if args.activity:
+                facebook.run_activity(conn, delay=args.delay, limit=args.limit, city=args.city,
+                                      use_chrome=args.use_chrome)
+                log.info("Run `outreach qualify` to apply the post dates to the scores.")
+            else:
+                facebook.run(conn, delay=args.delay, limit=args.limit, city=args.city,
+                             retry_failed=args.retry_failed, use_chrome=args.use_chrome)
 
     elif cmd == "verify":
         from outreach.mailer import verify

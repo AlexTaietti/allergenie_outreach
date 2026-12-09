@@ -14,6 +14,7 @@ Allergenie's lead pipeline. It finds UK food businesses (Foodyas.com), finds the
 outreach scrape foodyas    → restaurants (stubs from discovery, then detail pages)
 outreach scrape websites   → email + website_attempts (status, all emails, fit findings)
 outreach scrape facebook   → email + fb_attempts (found / no_email / age_gated / deleted)
+   … --activity            → fb_activity + restaurants.last_post (A/B leads with an email, before emailing)
 outreach verify            → email_verifications; dead addresses replaced (email_replacements)
 outreach qualify           → normalised_name, disqualified, fit/web/social/final score, tier, flags
 outreach draft             → drafts (status 'draft'): the review queue
