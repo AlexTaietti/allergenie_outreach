@@ -111,8 +111,14 @@ def verify_email(email: str) -> tuple[str, str]:
             smtp.connect(mx, 25)
             smtp.ehlo(HELO_DOMAIN)
 
-            # Some servers require a plausible sender
-            smtp.mail(f"verify@{HELO_DOMAIN}")
+            # Some servers require a plausible sender. If they refuse ours,
+            # a RCPT rejection says nothing about the mailbox — don't call
+            # the address invalid (sender.py would then never email it).
+            mail_code, mail_msg = smtp.mail(f"verify@{HELO_DOMAIN}")
+            if mail_code != 250:
+                smtp.quit()
+                return "error", (f"Sender refused by {mx} {mail_code}: "
+                                 f"{mail_msg.decode(errors='replace')}")
             code, msg = smtp.rcpt(email)
             msg = msg.decode(errors="replace")
 
@@ -212,7 +218,7 @@ def main():
         log.error(f"CSV not found: {csv_path}"); sys.exit(1)
 
     rows    = load_csv(csv_path)
-    results = {} if retry_errors else load_results()
+    results = load_results()   # keep earlier results; --retry-errors only re-checks errors
 
     # Collect unique emails to verify
     skip_statuses = {"valid", "invalid", "catch_all", "no_mx"}

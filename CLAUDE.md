@@ -14,7 +14,8 @@ scrapers/foodyas_scraper.py  →  data/foodyas_uk_restaurants.csv
 scrapers/fb_email_scraper.py        →  updates email column in-place (Facebook)
 scrapers/website_email_crawler.py   →  updates email column in-place (direct website crawl)
                                         ↓
-email/sender.py              →  sends HTML emails via SMTP
+email/verify.py              →  MX + SMTP handshake check → data/email_verification.json
+email/sender.py              →  sends HTML emails via SMTP (skips invalid / no_mx addresses)
 email/export_emails.py       →  extracts emails to plain text
 ```
 
