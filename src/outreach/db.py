@@ -30,7 +30,7 @@ from typing import Iterable, Iterator
 
 from outreach import text
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -330,8 +330,23 @@ CREATE TABLE IF NOT EXISTS calls (
 CREATE INDEX IF NOT EXISTS idx_calls_lead ON calls(restaurant_id);
 """
 
+# Version 9: Companies House lookups (companies_house.py), one per lead.
+MIGRATION_V9 = """
+CREATE TABLE IF NOT EXISTS companies_house (
+    restaurant_id  INTEGER PRIMARY KEY REFERENCES restaurants(id),
+    status         TEXT NOT NULL,             -- matched | possible | none
+    company_number TEXT NOT NULL DEFAULT '',
+    company_name   TEXT NOT NULL DEFAULT '',
+    company_type   TEXT NOT NULL DEFAULT '',  -- ltd, plc, llp, …
+    company_status TEXT NOT NULL DEFAULT '',  -- active, dissolved, liquidation, …
+    ceased_on      TEXT NOT NULL DEFAULT '',
+    directors      TEXT NOT NULL DEFAULT '[]',
+    checked_at     TEXT NOT NULL
+);
+"""
+
 MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5, 6: MIGRATION_V6,
-              7: MIGRATION_V7, 8: MIGRATION_V8}
+              7: MIGRATION_V7, 8: MIGRATION_V8, 9: MIGRATION_V9}
 
 # A lead's place in the pipeline, derived from the data (never stored, so it can't
 # drift): new → scored → email_found → drafted → approved → sent → followed_up,

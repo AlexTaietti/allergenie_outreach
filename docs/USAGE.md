@@ -130,6 +130,30 @@ verified before this existed). It also happens on its own after `verify`,
 `inbox` and the lead page's **Bounced** button. Web: Jobs → Replace dead emails.
 Scrapers never give a lead a dead or suppressed address.
 
+### `outreach companies-house [--limit N] [--city C] [--recheck]`
+
+Looks up tier A/B leads that have an email and an unknown business type (best first,
+100 per run) on Companies House. It answers three questions:
+
+- **Is it a company?** PECR lets you cold-email a company but not a sole trader or
+  partnership. A sure match sets the business type to corporate, which removes the
+  "PECR: business type unknown" flag.
+- **Is it still trading?** A dissolved company, or one in liquidation or
+  administration, is flagged.
+- **Who runs it?** The active directors are listed on the lead's page. Click one to use
+  them as the contact name, then **Rewrite** the draft to greet them by first name.
+
+Matching is strict, because many restaurants trade under a name that isn't their
+company's: the name must be the same (ignoring Ltd, Limited, The and punctuation)
+and the postcode district or town must agree. A same-name company elsewhere shows as a
+**possible match** and changes nothing. No match leaves the business type unknown:
+sole traders aren't registered, so absence proves nothing.
+
+It needs a free API key: register at
+https://developer.company-information.service.gov.uk/, create an application with a
+REST key, and save the key in `config/companies_house.txt` (gitignored), or set
+`COMPANIES_HOUSE_API_KEY`. Web: Jobs → Companies House lookup.
+
 ---
 
 ## Qualifying and drafting
@@ -365,6 +389,7 @@ email. For a restaurant a call often works better than an email anyway.
 | File | What |
 |------|------|
 | `config/outreach.toml` | Product (demo link; price kept out of emails), sender, sending limits and hours, draft A/B settings, qualification rules (known chains, competitor markers, thresholds), tiers |
+| `config/companies_house.txt` | Companies House API key (gitignored), for `companies-house` |
 | `config/smtp.txt` | Mailbox credentials (gitignored). Template: `config/smtp.example.txt`. SMTP for sending, IMAP for `inbox` |
 | `data/outreach.db` | Everything else |
 

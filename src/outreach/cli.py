@@ -96,6 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--retry-errors", action="store_true", help="re-check addresses that errored")
     s.add_argument("--status", action="store_true", help="print counts and exit")
 
+    s = sub.add_parser("companies-house",
+                       help="look up tier A/B leads on Companies House: company type (PECR), status, directors")
+    s.add_argument("--limit", type=int, default=100, help="leads this run (default 100)")
+    s.add_argument("--city", help="only restaurants in this city")
+    s.add_argument("--recheck", action="store_true", help="look up leads checked before too")
+
     s = sub.add_parser("replace-dead-emails",
                        help="swap invalid / no-MX / bounced addresses for another one found for the lead")
     s.add_argument("--dry-run", action="store_true", help="show what would change; change nothing")
@@ -167,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
 
 # Commands that change addresses, findings, post dates or contact history: scores and
 # review flags are re-derived afterwards when they changed anything.
-RESCORE_AFTER = ("scrape", "verify", "replace-dead-emails", "inbox")
+RESCORE_AFTER = ("scrape", "verify", "replace-dead-emails", "inbox", "companies-house")
 
 
 def rescore_if_changed(args, settings, conn, changes_before: int) -> None:
@@ -228,6 +234,10 @@ def dispatch(args, settings, conn) -> int | None:
                 print(f"  {status:10s} {n}")
         else:
             verify.run(conn, limit=args.limit, retry_errors=args.retry_errors)
+
+    elif cmd == "companies-house":
+        from outreach import companies_house
+        companies_house.run(conn, settings, limit=args.limit, city=args.city, recheck=args.recheck)
 
     elif cmd == "replace-dead-emails":
         from outreach import replacements

@@ -22,4 +22,5 @@ data/foodyas_web_attempts.json
 
 # Credentials
 config/smtp.txt
+config/companies_house.txt
 email/config.txt

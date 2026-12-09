@@ -28,7 +28,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from datetime import date, datetime
 
-from outreach import db, segments, text
+from outreach import companies_house, db, segments, text
 from outreach.appconfig import AppConfig
 
 log = logging.getLogger("outreach.qualify")
@@ -385,7 +385,7 @@ def _findings_by_key(conn: sqlite3.Connection) -> dict[str, dict]:
 
 
 _COLUMNS = ("id, name, city, address, category, description, website, email, email_source, business_type, "
-            "manual_status, contacted, social_status, last_post, sensitive_note, normalised_name")
+            "manual_status, contacted, social_status, last_post, sensitive_note, normalised_name, contact_name")
 
 
 def _population(conn: sqlite3.Connection, targets: list[dict]) -> list[dict]:
@@ -499,6 +499,7 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
                        if r["normalised_name"] and (r["email"] in sent_emails or r["contacted"].strip()
                                                     or r["id"] in contacted_ids)}
 
+    companies = {row["restaurant_id"]: row for row in conn.execute("SELECT * FROM companies_house")}
     counts: Counter = Counter()
     updates = []
     for r in rows:
@@ -534,6 +535,17 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             flags.append("Facebook page deleted or hidden — check manually")
         if r["sensitive_note"].strip():
             flags.append(f"sensitive: {r['sensitive_note'].strip()}")
+        ch = companies.get(r["id"])
+        if ch and ch["status"] == "matched" and ch["company_status"] in companies_house.NOT_TRADING:
+            flags.append(f"Companies House: {ch['company_name']} is {ch['company_status'].replace('-', ' ')}"
+                         + (f" (since {ch['ceased_on']})" if ch["ceased_on"] else "") + " — check it still trades")
+        if ch and ch["status"] in ("matched", "possible") and not r["contact_name"].strip():
+            directors = json.loads(ch["directors"] or "[]")
+            if directors:
+                flags.append(f"Companies House director{'s' if len(directors) > 1 else ''}: {', '.join(directors[:3])}"
+                             + (f" (possible match: {ch['company_name']}, check it's theirs)"
+                                if ch["status"] == "possible" else "")
+                             + " — set a contact name to greet them by name")
         business_type = r["business_type"]
         if business_type == "unknown" and LTD.search(r["name"]):
             business_type = "corporate"

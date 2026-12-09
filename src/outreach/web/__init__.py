@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from flask import (Flask, Response, abort, flash, g, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from outreach import appconfig, calls, db, drafts, export, qualify, replacements, replies, text
+from outreach import appconfig, calls, companies_house, db, drafts, export, qualify, replacements, replies, text
 from outreach.jobs import JOB_KINDS, JobError, JobRunner
 from outreach.mailer import sender
 from outreach.mailer.config import ConfigError, load_config
@@ -275,6 +275,7 @@ def create_app(settings: Settings | None = None) -> Flask:
             "replies": conn.execute("SELECT * FROM replies WHERE restaurant_id = ? ORDER BY received_at DESC",
                                     (pk,)).fetchall(),
             "calls": calls.history(conn, pk),
+            "company": companies_house.for_lead(conn, pk),
             "drafts": conn.execute("SELECT * FROM drafts WHERE restaurant_id = ? ORDER BY id DESC", (pk,)).fetchall(),
             "fields": db.EDITABLE_FIELDS,
             "business_types": db.BUSINESS_TYPES,
@@ -285,6 +286,20 @@ def create_app(settings: Settings | None = None) -> Flask:
     def _requalify(conn, pk):
         """Re-score the edited lead (and its chain/contacted checks) straight away."""
         qualify.rescore(conn, cfg(), [pk])
+
+    @app.post("/restaurants/<int:pk>/contact")
+    def restaurant_contact(pk: int):
+        """Use a director's name (Companies House) as the lead's contact name."""
+        conn = get_db()
+        if not db.get_restaurant(conn, pk):
+            abort(404)
+        name = request.form.get("contact_name", "").strip()[:100]
+        with db.transaction(conn):
+            conn.execute("UPDATE restaurants SET contact_name = ?, updated_at = ? WHERE id = ?", (name, db.now(), pk))
+        _requalify(conn, pk)
+        flash(f"Contact name set to {name}. Press Rewrite on its draft to greet them by name." if name
+              else "Contact name cleared.", "ok")
+        return redirect(back(url_for("restaurant", pk=pk)))
 
     @app.post("/restaurants/<int:pk>")
     def restaurant_update(pk: int):

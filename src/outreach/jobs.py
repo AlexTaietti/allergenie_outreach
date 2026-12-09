@@ -135,6 +135,12 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
             "Leads whose address is invalid, has no mail server or bounced get another address found for "
             "them (website, then Facebook), or have it cleared. Their drafts go back to review.",
             [Option("dry_run", "Dry run (show what would change)", "bool")]),
+    JobKind("companies-house", "Companies House lookup", ["companies-house"],
+            "Tier A/B leads with an email and an unknown business type: is it a company (so PECR allows "
+            "the email), is it still trading, who are the directors. Needs a free API key in "
+            "config/companies_house.txt.",
+            [Option("limit", "How many", "int", default=100), CITY,
+             Option("recheck", "Also leads looked up before", "bool")]),
     JobKind("draft", "Write drafts", ["draft"],
             "Write tailored emails for the best leads into the review queue. Sends nothing.",
             [Option("limit", "How many", "int", default=20),
@@ -159,7 +165,8 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
 ]}
 
 # Kinds that must never run twice at once.
-EXCLUSIVE = {"send", "foodyas", "facebook", "websites", "verify", "replace-dead", "qualify", "draft", "inbox"}
+EXCLUSIVE = {"send", "foodyas", "facebook", "websites", "verify", "replace-dead", "qualify", "draft", "inbox",
+             "companies-house"}
 
 
 class JobRunner:

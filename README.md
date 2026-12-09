@@ -117,6 +117,7 @@ src/outreach/
   replacements.py     swap dead (invalid / no-MX / bounced) addresses for another one found
   replies.py          reply snippets and the brief for answering a reply
   calls.py            call list for good leads with a phone but no email
+  companies_house.py  company type (PECR), status and directors from Companies House
   importer.py         one-off import of the old CSV/JSON files
   scrapers/           foodyas.py, website.py, facebook.py
   mailer/             config.py, sender.py, inbox.py, verify.py

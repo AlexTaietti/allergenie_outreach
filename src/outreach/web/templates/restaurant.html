@@ -96,6 +96,24 @@
             <pre class="email">{{ x.body }}</pre></details>
         {% endfor %}
       {% endif %}
+      {% if company %}
+        <h3>Companies House</h3>
+        {% if company.status == 'none' %}
+          <p class="muted small">No company with this name ({{ company.checked_at|when }}). A sole trader or partnership isn't registered, and a company may trade under another name.</p>
+        {% else %}
+          <p>{% if company.status == 'possible' %}<span class="pill warn">possible match</span> {% endif %}
+            <a href="{{ company.url }}" target="_blank" rel="noopener noreferrer">{{ company.company_name }}</a>
+            <span class="muted small">{{ company.company_number }} · {{ company.company_type }} ·
+              <span class="{{ 'bad' if company.company_status != 'active' }}">{{ company.company_status|replace('-', ' ') }}</span>{% if company.ceased_on %} since {{ company.ceased_on }}{% endif %}</span></p>
+          {% if company.directors %}
+            <form method="post" action="{{ url_for('restaurant_contact', pk=r.id) }}" class="actions">
+              {{ csrf() }}<input type="hidden" name="next" value="{{ request.path }}">
+              <span class="small muted">Directors:</span>
+              {% for d in company.directors %}<button name="contact_name" value="{{ d }}" class="small" title="Use as the contact name ({{ 'current' if r.contact_name == d else 'greets them by first name' }})">{{ d }}{% if r.contact_name == d %} ✓{% endif %}</button>{% endfor %}
+            </form>
+          {% endif %}
+        {% endif %}
+      {% endif %}
       {% if calls or (r.phone and not r.email) %}
         <h3>Calls</h3>
         {% if r.phone %}<p><a href="tel:{{ r.phone|replace(' ', '') }}">{{ r.phone }}</a> <span class="muted small">— check the TPS/CTPS before a marketing call</span></p>{% endif %}
