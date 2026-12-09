@@ -94,7 +94,7 @@
   <aside>
     <section class="card">
       <h2>Sending</h2>
-      {% if sending.paused %}<div class="flash">⚑ Bounce limit: {{ sending.paused }}</div>{% endif %}
+      {% if sending.bounce_warning %}<div class="flash">⚑ High bounce rate: {{ sending.bounce_warning }} Sending isn't affected.</div>{% endif %}
       {% if mailbox_error %}<div class="flash error">{{ mailbox_error }} See <code>config/smtp.example.txt</code>.</div>{% endif %}
       <dl class="kv">
         <dt>Today</dt><dd><b>{{ sending.today }}</b> / {{ sending.limit }}</dd>

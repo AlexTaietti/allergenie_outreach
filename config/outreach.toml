@@ -27,8 +27,8 @@ working_hours = [["09:30", "11:45"], ["14:30", "16:30"]]
 # Sends are spread through the working day: wait this long between emails.
 min_gap_minutes = 12
 max_gap_minutes = 35
-# If bounces exceed this share of first emails (once min_sends_for_bounce_check are sent), first
-# emails go only to addresses `verify` found valid until the rate drops back below it.
+# Warn (dashboard, review queue, send log) when bounces exceed this share of first emails, once
+# min_sends_for_bounce_check have been sent. Information only: it never stops sending.
 max_bounce_rate = 0.025
 min_sends_for_bounce_check = 40
 # One follow-up only, in the same thread, this many days after the first email.

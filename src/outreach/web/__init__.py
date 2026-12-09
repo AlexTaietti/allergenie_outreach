@@ -200,7 +200,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         open_, why = sender.window(c)
         sending = {"today": sender.sent_today(conn, c), "limit": c.sending.daily_limit, "open": open_,
                    "why": why, "approved": len(sender.queue(conn)), "bounced": bounced, "sent": sent_n,
-                   "rate": rate, "paused": sender.bounce_pause(conn, c)}
+                   "rate": rate, "bounce_warning": sender.bounce_warning(conn, c)}
         jobs = conn.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 5").fetchall()
         reasons = qualify.disqualification_summary(conn, 12)
         scored = conn.execute("SELECT COUNT(*) FROM restaurants WHERE final_score IS NOT NULL").fetchone()[0]
@@ -543,7 +543,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         except ConfigError as exc:
             mailbox_error = str(exc)
         sending = {"today": sender.sent_today(conn, c), "limit": c.sending.daily_limit, "open": open_, "why": why,
-                   "paused": sender.bounce_pause(conn, c), "rate": sender.bounce_stats(conn)[2]}
+                   "bounce_warning": sender.bounce_warning(conn, c), "rate": sender.bounce_stats(conn)[2]}
         followups_due = conn.execute(
             "SELECT COUNT(*) FROM drafts d WHERE d.kind = 'initial' AND d.status = 'sent' "
             "AND julianday('now') - julianday(d.sent_at) >= ? AND NOT EXISTS (SELECT 1 FROM drafts f WHERE f.parent_id = d.id) "

@@ -83,7 +83,7 @@ def test_failure_is_recorded(conn, cfg, mailbox):
     assert row["status"] == "failed" and "550" in row["error"]
 
 
-def test_outside_hours_and_bounce_pause(conn, cfg, mailbox):
+def test_outside_hours_and_bounce_warning(conn, cfg, mailbox):
     fake, config = mailbox
     approved(conn, cfg, 1, email="a@one.co.uk")
     from outreach import appconfig
@@ -99,12 +99,8 @@ def test_outside_hours_and_bounce_pause(conn, cfg, mailbox):
     with db.transaction(conn):
         db.record_outcome(conn, "x0@y.co.uk", "bounced")
         db.record_outcome(conn, "x1@y.co.uk", "bounced")
-    assert "only to addresses verified as valid" in sender.bounce_pause(conn, cfg)
-    assert sender.run(conn, config, cfg, sleep=lambda s: None)["sent"] == 0      # a@one.co.uk isn't verified
-    with db.transaction(conn):   # once verified, it goes: the rate can come back down
-        conn.execute("INSERT INTO email_verifications (email, status, detail, checked_at) "
-                     "VALUES ('a@one.co.uk', 'valid', '', ?)", (db.now(),))
-    assert sender.run(conn, config, cfg, sleep=lambda s: None)["sent"] == 1
+    assert "bounce rate is 50.0% (2/4)" in sender.bounce_warning(conn, cfg)
+    assert sender.run(conn, config, cfg, sleep=lambda s: None)["sent"] == 1      # a warning, not a limit
 
 
 def test_followup_threads_after_the_wait(conn, cfg, mailbox):

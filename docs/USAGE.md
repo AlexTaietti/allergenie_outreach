@@ -285,9 +285,8 @@ with `list_unsubscribe_header = true`. It sends only in the sending windows
 working days, at most `daily_limit` a day, spacing emails `min_gap_minutes`–
 `max_gap_minutes` apart, so leave the run going: when one window closes and
 another opens later that day, it waits for it. One window (`["09:30", "17:00"]`)
-works too. If hard bounces exceed
-`max_bounce_rate`, first emails go only to addresses `verify` found valid (follow-ups
-still go) until the rate drops back; run `verify` on the approved ones to keep sending. Follow-ups thread onto the first email (`Re:`,
+works too. The bounce rate is information only: above `max_bounce_rate` the dashboard,
+review queue and send log warn you, but nothing is held back. Follow-ups thread onto the first email (`Re:`,
 `In-Reply-To`, `References`). Each draft is re-checked just before sending:
 suppressed, opted out, bounced, dead address (`invalid` / `no_mx`), no longer the
 lead's address (e.g. `qualify` removed it as junk), already emailed,

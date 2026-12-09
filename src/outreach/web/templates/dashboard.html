@@ -37,7 +37,7 @@
 <div class="grid two">
   <section class="card">
     <h2>Sending</h2>
-    {% if sending.paused %}<div class="flash">⚑ Bounce limit: {{ sending.paused }}</div>{% endif %}
+    {% if sending.bounce_warning %}<div class="flash">⚑ High bounce rate: {{ sending.bounce_warning }} Sending isn't affected.</div>{% endif %}
     <dl class="kv">
       <dt>Today</dt><dd><b>{{ sending.today }}</b> of {{ sending.limit }} (daily limit, warm-up)</dd>
       <dt>Now</dt><dd>{{ 'Open — ' if sending.open else 'Closed — ' }}{{ sending.why }}</dd>
