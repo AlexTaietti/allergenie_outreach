@@ -97,6 +97,9 @@ class JobKind:
 
 CITY = Option("city", "City", help="Only this city")
 LIMIT = Option("limit", "Limit", "int", help="Stop after N")
+# These jobs re-score the leads at the end when they changed anything (about 15 s).
+NO_RESCORE = Option("no_rescore", "Don't re-score at the end", "bool",
+                    help="Run Qualify & score yourself later")
 
 JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
     JobKind("foodyas", "Scrape Foodyas", ["scrape", "foodyas"],
@@ -106,7 +109,7 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
                     help="details = scrape pages not yet scraped; discover = find new listings"),
              CITY, LIMIT,
              Option("refresh", "Re-walk city index", "bool",
-                    help="Find restaurants added since the last discovery")]),
+                    help="Find restaurants added since the last discovery"), NO_RESCORE]),
     JobKind("websites", "Find emails on websites", ["scrape", "websites"],
             "Homepage + up to 3 contact/about pages per site; respects robots.txt. Also reads fit signals "
             "(allergen info, several sites, events, buffets, competitor tools). Best leads first.",
@@ -115,7 +118,7 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
              Option("extra_pages", "Contact pages per site", "int", default=3),
              Option("retry_failed", "Retry sites that found nothing", "bool"),
              Option("include_with_email", "Also leads that have an email (for fit signals)", "bool",
-                    flag="--all")]),
+                    flag="--all"), NO_RESCORE]),
     JobKind("facebook", "Scrape Facebook", ["scrape", "facebook"],
             "Emails from Facebook About pages. Opens a browser window on this machine. Logged out, Facebook "
             "shows a login wall after ~45–50 pages, so keep runs small.",
@@ -123,24 +126,25 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
              Option("delay", "Seconds between pages", "float", default=10),
              Option("retry_failed", "Retry pages that had no email", "bool"),
              Option("activity", "Instead: check how recently A/B leads with an email posted", "bool"),
-             Option("use_chrome", "Use my logged-in Chrome (closes Chrome; account may be flagged)", "bool")]),
+             Option("use_chrome", "Use my logged-in Chrome (closes Chrome; account may be flagged)", "bool"),
+             NO_RESCORE]),
     JobKind("qualify", "Qualify & score", ["qualify"],
             "Clean junk emails, apply the disqualification rules, score fit and flag leads for review. "
             "Run after any scrape.", []),
     JobKind("verify", "Verify emails", ["verify"],
             "MX + SMTP handshake check. Needs outbound port 25. Leads with a dead address are switched "
             "to another address found for them (or cleared).",
-            [LIMIT, Option("retry_errors", "Retry previous errors", "bool")]),
+            [LIMIT, Option("retry_errors", "Retry previous errors", "bool"), NO_RESCORE]),
     JobKind("replace-dead", "Replace dead emails", ["replace-dead-emails"],
             "Leads whose address is invalid, has no mail server or bounced get another address found for "
             "them (website, then Facebook), or have it cleared. Their drafts go back to review.",
-            [Option("dry_run", "Dry run (show what would change)", "bool")]),
+            [Option("dry_run", "Dry run (show what would change)", "bool"), NO_RESCORE]),
     JobKind("companies-house", "Companies House lookup", ["companies-house"],
             "Tier A/B leads with an email and an unknown business type: is it a company (so PECR allows "
             "the email), is it still trading, who are the directors. Needs a free API key in "
             "config/companies_house.txt.",
             [Option("limit", "How many", "int", default=100), CITY,
-             Option("recheck", "Also leads looked up before", "bool")]),
+             Option("recheck", "Also leads looked up before", "bool"), NO_RESCORE]),
     JobKind("draft", "Write drafts", ["draft"],
             "Write tailored emails for the best leads into the review queue. Sends nothing.",
             [Option("limit", "How many", "int", default=20),
@@ -161,7 +165,7 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
              Option("draft", "Draft #", "int", help="default: newest")], positional="address"),
     JobKind("inbox", "Check inbox", ["inbox"],
             "Read replies, bounces and opt-outs over IMAP (read-only). Opt-outs are suppressed immediately.",
-            [Option("days", "Days back (first run)", "int", default=30)]),
+            [Option("days", "Days back (first run)", "int", default=30), NO_RESCORE]),
 ]}
 
 # Kinds that must never run twice at once.

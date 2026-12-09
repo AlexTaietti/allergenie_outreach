@@ -9,9 +9,11 @@ Global options (before the command): `--db PATH` (default `data/outreach.db`, or
 
 Typical order: `scrape foodyas` → `qualify` → `scrape websites` → `scrape facebook` →
 `qualify` → `draft` → review in the web UI → `send` → `inbox`. `scrape`, `verify`,
-`replace-dead-emails` and `inbox` re-score the leads themselves when they changed
-anything (about 15 seconds on a full database), and so do the outcome buttons on a
-lead's page; run `qualify` yourself after an import or a config change. The
+`replace-dead-emails`, `inbox` and `companies-house` re-score the leads themselves
+when they changed anything (about 15 seconds on a full database), and so do the
+outcome buttons on a lead's page. Pass `--no-rescore` (web: tick **Don't re-score at
+the end**) to skip that and run `qualify` yourself later, e.g. between several short
+runs. Run `qualify` yourself after an import or a config change too. The
 website and Facebook scrapers visit the best-scoring qualifying leads first.
 
 ---

@@ -150,3 +150,20 @@ def test_commands_that_change_leads_rescore_them(conn, settings):
         db.record_outcome(conn, "info@one.co.uk", "replied")
     cli.rescore_if_changed(args, settings, conn, before)
     assert db.get_restaurant(conn, pk)["final_score"] is not None
+
+
+def test_no_rescore_skips_the_rescore(conn, settings):
+    from outreach import cli
+    from outreach.jobs import JOB_KINDS
+    pk = add_restaurant(conn, 1, category="Thai Restaurant", email="info@one.co.uk")
+    args = cli.build_parser().parse_args(["inbox", "--no-rescore"])
+    before = conn.total_changes
+    with db.transaction(conn):
+        db.record_outcome(conn, "info@one.co.uk", "replied")
+    cli.rescore_if_changed(args, settings, conn, before)
+    assert db.get_restaurant(conn, pk)["final_score"] is None
+    # every job that re-scores offers the checkbox, and it reaches the command line
+    for key in ("foodyas", "websites", "facebook", "verify", "replace-dead", "companies-house", "inbox"):
+        argv = JOB_KINDS[key].build_argv(lambda name: "on" if name == "no_rescore" else None)
+        assert "--no-rescore" in argv
+        cli.build_parser().parse_args(argv)          # accepted by that command

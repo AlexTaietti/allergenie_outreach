@@ -21,6 +21,11 @@ def _positive_int(value: str) -> int:
     return n
 
 
+def _no_rescore(s: argparse.ArgumentParser) -> None:
+    s.add_argument("--no-rescore", action="store_true",
+                   help="don't re-score the leads at the end (run `outreach qualify` yourself later)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="outreach",
@@ -51,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--refresh", action="store_true",
                    help="re-walk the city index and listing pages to find new restaurants")
     s.add_argument("--demo", metavar="URL", help="scrape one restaurant page and print it; stores nothing")
+    _no_rescore(s)
 
     s = ssub.add_parser("websites", help="find emails (and fit signals) on restaurants' own websites")
     s.add_argument("--limit", type=_positive_int, help="stop after N websites")
@@ -65,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--fill-phones", action="store_true",
                    help="target rows with a website but no phone (instead of no email)")
     s.add_argument("--test", action="store_true", help="dry run: print results, store nothing")
+    _no_rescore(s)
 
     s = ssub.add_parser("facebook", help="emails from Facebook About pages (needs Playwright)")
     s.add_argument("--delay", type=float, default=10.0, help="seconds between pages, ±30%% (default 10)")
@@ -77,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--use-chrome", action="store_true",
                    help="use your installed Chrome + logged-in profile (KILLS running Chrome first; "
                         "risks that account being flagged)")
+    _no_rescore(s)
 
     # ── qualify / draft ───────────────────────────────────────────────────────
     sub.add_parser("qualify", help="clean emails, disqualify, score and flag every lead (re-run any time)")
@@ -95,16 +103,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--limit", type=_positive_int, help="verify at most N addresses")
     s.add_argument("--retry-errors", action="store_true", help="re-check addresses that errored")
     s.add_argument("--status", action="store_true", help="print counts and exit")
+    _no_rescore(s)
 
     s = sub.add_parser("companies-house",
                        help="look up tier A/B leads on Companies House: company type (PECR), status, directors")
     s.add_argument("--limit", type=int, default=100, help="leads this run (default 100)")
     s.add_argument("--city", help="only restaurants in this city")
     s.add_argument("--recheck", action="store_true", help="look up leads checked before too")
+    _no_rescore(s)
 
     s = sub.add_parser("replace-dead-emails",
                        help="swap invalid / no-MX / bounced addresses for another one found for the lead")
     s.add_argument("--dry-run", action="store_true", help="show what would change; change nothing")
+    _no_rescore(s)
 
     s = sub.add_parser("send", help="send APPROVED drafts, spread through working hours, within the daily limit")
     s.add_argument("--max", type=_positive_int, dest="max_sends", help="stop after N emails this run")
@@ -121,6 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("inbox", help="read the mailbox for replies, bounces and opt-outs (IMAP, read-only)")
     s.add_argument("--days", type=_positive_int, default=30, help="how far back on the first run (default 30)")
+    _no_rescore(s)
 
     # ── export ────────────────────────────────────────────────────────────────
     export = sub.add_parser("export", help="export data")
@@ -172,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 # Commands that change addresses, findings, post dates or contact history: scores and
-# review flags are re-derived afterwards when they changed anything.
+# review flags are re-derived afterwards when they changed anything (unless --no-rescore).
 RESCORE_AFTER = ("scrape", "verify", "replace-dead-emails", "inbox", "companies-house")
 
 
@@ -180,6 +192,9 @@ def rescore_if_changed(args, settings, conn, changes_before: int) -> None:
     if args.command not in RESCORE_AFTER or getattr(args, "dry_run", False) or getattr(args, "demo", None):
         return
     if conn.total_changes == changes_before:
+        return
+    if getattr(args, "no_rescore", False):
+        log.info("Not re-scoring (--no-rescore): run Qualify & score to bring scores and review flags up to date.")
         return
     from outreach import appconfig, qualify
     log.info("Re-scoring leads so scores, states and review flags match what changed…")
