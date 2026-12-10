@@ -52,16 +52,29 @@ retail-only, third-party kitchen, an existing allergen filter, closure notices).
 
 It also notes whether the site has a **contact form**, and on which page. A message
 sent through a contact form lands in their inbox rather than a spam folder. A form
-counts if it has a message box and isn't a search, newsletter, login, blog-comment,
-checkout or table-booking form. Forms drawn by JavaScript are recognised by their
-builder's markers (Contact Form 7, Gravity Forms, WPForms, Elementor, Squarespace,
-Wix, Weebly, Formspree, Typeform, Jotform, HubSpot, Google/Microsoft Forms, Tally).
+counts if it has a message box *and* an email field, and isn't a cookie banner,
+search, newsletter, login, blog-comment, review (TripAdvisor) or checkout form. Only
+forms on the business's own website (or a subdomain) count: a site that redirects to
+a hotel group's or platform's site doesn't get that site's form. A form asking for
+two or more of date, time and party size (or named booking/reservation) is a
+**table-booking form**: it's shown on the lead page but never used for messages.
+Forms drawn by JavaScript count from their container or iframe (Ninja Forms,
+Squarespace, Wix, WPForms, HubSpot, Google/Microsoft Forms, Typeform, Jotform, Tally,
+Cognito, Formstack). A plugin's scripts or stylesheets on the page don't count:
+Contact Form 7 loads them on every page, form or not.
+
+A form found isn't proof a message will arrive: many submit by JavaScript to an
+address you can't see. After a hand check in December 2026 (9 of 12 right) the rules
+got stricter, and schema v11 marks every form found before then as not checked, so
+`--check-forms` checks those sites again.
 The result is stored on the lead (`contact_form`: the page, `''` for none, empty
 for not checked yet). It shows on the lead page, the review queue (“has a contact
 form” on email drafts, “open their contact form” on form messages), the Calls page,
 and in the leads filter **Contact form** (has one / none / not checked). Sites
 crawled before this existed haven't been checked: run with `--check-forms`.
-It also notes whether that form has a CAPTCHA (a pill on the lead page), and whether
+It also notes whether that form has a CAPTCHA (a pill on the lead page: "CAPTCHA" to
+tick before sending, or "CAPTCHA (invisible)" for reCAPTCHA v3 and the like; Shopify
+contact forms count, as Shopify adds hCaptcha when the form is sent), and whether
 the site asks visitors not to send sales or marketing messages ("Please do not use
 this form for sales enquiries"): such leads get the flag "website asks for no sales
 messages" and are left out of `draft --forms`.

@@ -1,5 +1,6 @@
 import json
 
+import pytest
 import requests
 
 from outreach import db
@@ -211,19 +212,56 @@ def test_stop_ends_crawls_in_progress_promptly(conn, monkeypatch):
     assert conn.execute("SELECT COUNT(*) FROM website_attempts").fetchone()[0] == 0   # crawled again next run
 
 
-def test_contact_forms_are_told_from_other_forms():
-    assert website.has_contact_form('<form action="/send" class="contact"><input name="email">'
-                                    '<textarea name="message"></textarea></form>')
-    assert website.has_contact_form('<div class="wpcf7"><form></form></div>')          # Contact Form 7
-    assert website.has_contact_form('<div class="sqs-block form-block sqs-block-form"></div>')
-    assert website.has_contact_form('<iframe src="https://docs.google.com/forms/d/e/x/viewform"></iframe>')
-    assert not website.has_contact_form('<form role="search"><input name="q"></form>')  # no message box
-    assert not website.has_contact_form('<form class="newsletter"><input type="email"></form>')
-    assert not website.has_contact_form('<form id="commentform" action="/wp-comments-post.php">'
-                                        '<textarea name="comment"></textarea></form>')
-    assert not website.has_contact_form('<form class="booking-form"><textarea name="requests"></textarea></form>')
-    assert website.has_contact_form('<form class="booking-enquiry"><textarea></textarea></form>')
-    assert not website.has_contact_form("<p>Call us on 0113 000 0000</p>")
+CF7_ASSETS = ('<link rel="stylesheet" href="/wp-content/plugins/contact-form-7/includes/css/styles.css">'
+              '<script>var wpcf7 = {"api":{"root":"/wp-json/"}};</script>')
+WEEBLY_BOOKING = ('<form action="//www.weebly.com/weebly/apps/formSubmit.php" method="POST"><div class="wsite-form-container">'
+                  '<label for="n">Name</label><input id="n" name="_u1"><label for="e">Email</label><input id="e" type="email">'
+                  '<label for="d">Date</label><input id="d"><label for="t">Time</label><input id="t">'
+                  '<label for="g">Number of guests</label><input id="g"><textarea name="_u5"></textarea></div></form>')
+
+
+@pytest.mark.parametrize("page,kind", [
+    ('<form action="/send" class="contact"><input name="email"><textarea name="message"></textarea></form>', "contact"),
+    ('<div class="wpcf7"><form class="wpcf7-form"><input type="email" name="your-email">'
+     '<textarea name="your-message"></textarea></form></div>', "contact"),
+    ('<form id="contact_form" action="/contact#contact_form"><input type="email" name="contact[email]">'
+     '<textarea name="contact[body]"></textarea></form>', "contact"),                       # Shopify
+    ('<form><input type="email" name="email"><input name="message" placeholder="Your message"></form>', "contact"),
+    ('<form class="booking-enquiry"><input type="email" name="email"><textarea></textarea></form>', "contact"),
+    ('<form><input type="email" name="email"><label for="d">Date of your event</label><input id="d" type="date">'
+     '<textarea name="details"></textarea></form>', "contact"),                             # catering enquiry: one date
+    ('<div class="sqs-block form-block sqs-block-form"></div>', "contact"),                  # drawn by JavaScript
+    ('<div class="nf-form-cont"></div>', "contact"),
+    ('<iframe src="https://docs.google.com/forms/d/e/x/viewform"></iframe>', "contact"),
+    # Spot check, Dec 2026: cookie banner + Contact Form 7's assets on every page (smokingriddle.co.uk).
+    ('<form id="cookie-law-info-bar"><input type="checkbox" id="wt-cli-checkbox-necessary">'
+     '<input type="checkbox" id="wt-cli-checkbox-analytics"></form>' + CF7_ASSETS, ""),
+    # TripAdvisor review widget (tandoorinightruncorn.com) and a Weebly booking form.
+    ('<form action="https://www.tripadvisor.co.uk/UserReviewEdit"><input type="email"><textarea></textarea></form>', ""),
+    (WEEBLY_BOOKING, "booking"),
+    ('<form class="booking-form"><input type="email"><textarea name="requests"></textarea></form>', "booking"),
+    ('<form role="search"><input name="q"></form>', ""),
+    ('<form class="newsletter"><input type="email"></form>', ""),
+    ('<form><textarea name="message"></textarea></form>', ""),                                 # no email field
+    ('<form id="commentform" action="/wp-comments-post.php"><input type="email" name="email">'
+     '<textarea name="comment"></textarea></form>', ""),
+    ("<p>Call us on 0113 000 0000</p>", ""),
+])
+def test_contact_forms_are_told_from_other_forms(page, kind):
+    assert website.form_kind(page) == kind
+
+
+@pytest.mark.parametrize("page,captcha", [
+    ('<div class="g-recaptcha" data-sitekey="x"></div><script src="https://www.google.com/recaptcha/api.js"></script>',
+     "visible"),
+    ('<script src="https://www.google.com/recaptcha/api.js?render=6Lc_x"></script>', "invisible"),    # v3
+    ('<script>var wpcf7_recaptcha = {"sitekey":"6Lc_x","actions":{}};</script>', "invisible"),      # CF7 + v3
+    ('<div class="h-captcha" data-sitekey="x"></div>', "visible"),
+    ('<textarea name="contact[body]"></textarea>', "visible"),       # Shopify adds hCaptcha when it's sent
+    ('<form><textarea></textarea></form>', ""),
+])
+def test_captcha_kinds(page, captcha):
+    assert website.captcha_on(page) == captcha
 
 
 def test_crawl_records_the_contact_form_page(monkeypatch):
@@ -259,3 +297,25 @@ def test_contact_form_is_stored_on_every_lead_and_older_crawls_can_be_checked(co
     assert [db.get_restaurant(conn, pk)["contact_form"] for pk in (a, b, c)] == [
         "https://venue.co.uk/contact", "https://venue.co.uk/contact", ""]
     assert website.select_targets(conn, check_forms=True) == []
+
+
+def test_forms_off_the_business_site_and_booking_forms_are_not_contact_forms(monkeypatch):
+    """House of Ming's website led to its hotel's own contact form (stjamescourthotel.co.uk)."""
+    website._stop.clear()
+    contact = '<form><input type="email" name="email"><textarea name="message"></textarea></form>'
+
+    def fetch(url, session):
+        if "houseofming" in url:                  # the listed site redirects to the hotel group
+            return "https://www.stjamescourthotel.co.uk/", '<a href="/contact-us">Contact</a>'
+        if url.endswith("/contact-us"):
+            return url, contact
+        if url.rstrip("/").endswith("tandoori.co.uk"):
+            return url, '<a href="/book">Book</a>'
+        return url, WEEBLY_BOOKING
+    monkeypatch.setattr(website, "fetch", fetch)
+    monkeypatch.setattr(website, "allowed", lambda url, session: True)
+    hotel = website.crawl("https://houseofming.co.uk/", delay=0)["findings"]
+    assert hotel["contact_form"] == "" and hotel["booking_form"] == ""
+    tandoori = website.crawl("https://tandoori.co.uk/", delay=0)["findings"]
+    assert tandoori["contact_form"] == "" and tandoori["booking_form"] == "https://tandoori.co.uk/book"
+    assert website.same_site("https://shop.venue.co.uk/contact", "https://www.venue.co.uk")

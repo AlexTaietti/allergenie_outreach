@@ -61,10 +61,11 @@ COLLECT_JS = r"""
     return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0.05
       && r.width > 2 && r.height > 2 && el.getAttribute('aria-hidden') !== 'true' && el.tabIndex !== -1;
   };
-  const notContact = /comment|search|checkout|cart|basket|login|sign-?in|newsletter|subscribe/i;
+  const notContact = /comment|search|checkout|cart|basket|login|sign-?in|newsletter|subscribe|cookie|consent|gdpr|\bcli-|tripadvisor|\breview|book|reserv/i;
+  const contactWord = /contact|enquir|inquir|message|get.?in.?touch/i;
   const about = f => [f.id, f.className, f.getAttribute('action') || '', f.getAttribute('name') || ''].join(' ');
   const forms = [...document.querySelectorAll('form')].filter(f =>
-    [...f.querySelectorAll('textarea')].some(visible) && !notContact.test(about(f)));
+    [...f.querySelectorAll('textarea')].some(visible) && (!notContact.test(about(f)) || contactWord.test(about(f))));
   let scope = forms[0];
   if (!scope) {
     const ta = [...document.querySelectorAll('textarea')].find(visible);

@@ -246,18 +246,116 @@ CLOSED = _F(r"permanently closed|we have (now )?closed|closed (our doors )?for g
             r"ceased trading|closing (our doors )?for the (last|final) time")
 
 
-# Contact forms. A form counts when it has a message box (<textarea>) and isn't a blog
-# comment, checkout or table-booking form; form builders that draw the form with
-# JavaScript are recognised by their markers in the page.
-FORM_EMBED = _F(r"\bwpcf7\b|gform_wrapper|wpforms-form|nf-form-cont|elementor-form\b|sqs-block-form|"
-                r"wsite-form|formspree\.io/f/|typeform\.com/to/|form\.jotform\.com|js\.hsforms\.net|"
-                r"docs\.google\.com/forms|forms\.gle/|tally\.so/(r|embed)/|forms\.office\.com|"
-                r"getform\.io/f/|wixui-form|data-testid=[\"']form-?(root|container)")
-FORM_NOT_CONTACT = _F(r"comment|search|checkout|cart|basket|login|log-in|sign-?in|newsletter|subscribe|"
-                      r"book|reserv|table|review")
-FORM_CONTACT = _F(r"contact|enquir|message|get.?in.?touch")
-FORM_CAPTCHA = _F(r"g-recaptcha|recaptcha/api|grecaptcha|h-captcha|hcaptcha\.com|cf-turnstile|"
-                  r"challenges\.cloudflare\.com/turnstile|frc-captcha|friendlycaptcha")
+# Contact forms (spot-checked by hand, Dec 2026: 9 of 12 right; the misses were cookie
+# banners, a hotel parent site's form and a table-booking form).
+#  * A <form> counts when it has a message box (a <textarea>, or a field named
+#    message/comment/enquiry/body) AND an email field, and isn't a cookie banner,
+#    search, login, newsletter, comment, review (TripAdvisor) or checkout form.
+#  * A form asking for two or more of date, time, party size/covers/guests (or named
+#    booking/reservation) is a booking form: recorded apart, never used as contact.
+#  * Builders that draw the form with JavaScript (no fields in the HTML) count from
+#    their container or iframe. Only element classes, ids and iframe sources are read:
+#    a plugin's script or stylesheet (e.g. Contact Form 7's, loaded on every page) is
+#    not a form.
+FORM_JS_CLASS = _F(r"\bnf-form-cont\b|\bsqs-block-form\b|\bwixui-form\b|\bhbspt-form\b|\bwpforms-container\b")
+FORM_IFRAME = _F(r"docs\.google\.com/forms|forms\.gle/|typeform\.com/to/|form\.jotform\.com|jotform\.com/|"
+                 r"tally\.so/(r|embed)/|forms\.office\.com|forms\.zohopublic|cognitoforms\.com|formstack\.com")
+FORM_SCRIPT = _F(r"hbspt\.forms\.create|js\.hsforms\.net/forms")
+FORM_NOT_CONTACT = _F(r"comment|search|checkout|cart|basket|login|log-in|sign-?in|password|newsletter|subscribe|"
+                      r"mailing|cookie|consent|gdpr|\bcli-|cmplz|tripadvisor|\breview")
+FORM_BOOKING_NAME = _F(r"\bbook|reserv|\btable")
+FORM_CONTACT = _F(r"contact|enquir|inquir|message|get.?in.?touch")
+FIELD_MESSAGE = _F(r"message|comment|enquir|inquir|body|question|details")
+FIELD_EMAIL = _F(r"e-?mail")
+FIELD_BOOKING = _F(r"covers|party.?size|no\.? ?of (people|guests)|number of (people|guests|diners)|\bguests\b|"
+                   r"\bpax\b|arrival|reservation|booking")
+FORM_CAPTCHA = _F(r"recaptcha|g-recaptcha-response|h-captcha|hcaptcha|cf-turnstile|challenges\.cloudflare\.com/turnstile|"
+                  r"frc-captcha|friendlycaptcha")
+# reCAPTCHA v3 (Contact Form 7 only supports v3) and invisible v2: nothing to tick.
+CAPTCHA_INVISIBLE = _F(r"recaptcha/api\.js\?[^\"']*render=(?!explicit)|grecaptcha\.execute|data-size=[\"']invisible|"
+                       r"wpcf7[_-]recaptcha")
+SHOPIFY_CONTACT = _F(r"contact\[body\]")
+
+
+def _describe(tag) -> str:
+    return " ".join([str(tag.get("id", "")), " ".join(tag.get("class") or []), str(tag.get("action", "")),
+                     str(tag.get("name", "")), str(tag.get("aria-label", ""))])
+
+
+def _field_text(el, soup) -> str:
+    bits = [el.get("name", ""), el.get("id", ""), el.get("placeholder", ""), el.get("aria-label", ""),
+            el.get("autocomplete", "")]
+    if el.get("id"):
+        label = soup.find("label", attrs={"for": el["id"]})
+        if label:
+            bits.append(label.get_text(" "))
+    if el.find_parent("label"):
+        bits.append(el.find_parent("label").get_text(" "))
+    return " ".join(str(b) for b in bits)
+
+
+def form_kind(page: str) -> str:
+    """'contact', 'booking' or '' for the best form on a page (see above)."""
+    if not page:
+        return ""
+    lower = page.lower()
+    if "<form" not in lower and "<iframe" not in lower and not FORM_JS_CLASS.search(page) \
+            and not FORM_SCRIPT.search(page):
+        return ""
+    soup = BeautifulSoup(page, "html.parser")
+    booking = False
+    for form in soup.find_all("form"):
+        about = _describe(form)
+        fields = form.find_all(["input", "textarea", "select"])
+        texts = [(f.name, (f.get("type") or "").lower(), _field_text(f, soup)) for f in fields]
+        if FORM_NOT_CONTACT.search(about) and not FORM_CONTACT.search(about):
+            continue
+        visible = [t for t in texts if t[1] not in ("hidden", "submit", "button", "reset", "image")]
+        if visible and all(t[1] in ("checkbox", "radio") for t in visible):
+            continue                                # consent toggles, filters
+        signals = sum([any(t[1] == "date" or re.search(r"\bdate\b", t[2], re.I) for t in visible),
+                       any(t[1] == "time" or re.search(r"\btime\b", t[2], re.I) for t in visible),
+                       any(FIELD_BOOKING.search(t[2]) for t in visible)])
+        if signals >= 2 or (FORM_BOOKING_NAME.search(about) and not FORM_CONTACT.search(about)):
+            booking = True
+            continue
+        message = any(t[0] == "textarea" and not re.search(r"g-recaptcha|h-captcha", t[2]) for t in visible) \
+            or any(t[1] in ("", "text") and FIELD_MESSAGE.search(t[2]) for t in visible)
+        email = any(t[1] == "email" or FIELD_EMAIL.search(t[2]) for t in visible)
+        if message and email:
+            return "contact"
+    for tag in soup.find_all(class_=True):
+        if FORM_JS_CLASS.search(" ".join(tag.get("class") or [])):
+            return "contact"
+    for frame in soup.find_all("iframe", src=True):
+        if FORM_IFRAME.search(frame["src"]):
+            return "contact"
+    if any(FORM_SCRIPT.search(sc.string or "") for sc in soup.find_all("script")):
+        return "contact"
+    return "booking" if booking else ""
+
+
+def has_contact_form(page: str) -> bool:
+    return form_kind(page) == "contact"
+
+
+def captcha_on(page: str) -> str:
+    """'visible', 'invisible' (reCAPTCHA v3 and the like: nothing for a person to do)
+    or '' for a contact-form page. Shopify adds hCaptcha when the form is sent."""
+    if CAPTCHA_INVISIBLE.search(page) and not re.search(r"g-recaptcha\b(?!-response)|h-captcha\b(?!-response)|"
+                                                        r"cf-turnstile", page, re.I):
+        return "invisible"
+    if FORM_CAPTCHA.search(page) or SHOPIFY_CONTACT.search(page):
+        return "visible"
+    return ""
+
+
+def same_site(url: str, site: str) -> bool:
+    """`url` is on the business's own website (the same host, or a subdomain either way)."""
+    a, b = text.site_host(url), text.site_host(site)
+    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
 # The business asking visitors not to send sales or marketing messages.
 _KINDS = r"(?:sales|marketing|advertising|seo|cold|solicitations?|unsolicited)"
 _ASKS = r"(?:enquiries|inquiries|calls|emails|e-mails|messages|pitches|offers|requests|approaches)"
@@ -267,22 +365,6 @@ NO_SALES = _F(
     rf"\bno {_KINDS} {_ASKS}(?:(?: or | and |, ){_ASKS})?,? please|\bplease,? no {_KINDS}\b|"
     rf"\b(?:this form|this (?:email|inbox|address)) is not (?:to be used )?for (?:sales|marketing|advertising|solicitation)|"
     rf"\bwe (?:do not|don't) (?:accept|respond to|reply to|welcome) (?:unsolicited|sales|marketing|cold)\b")
-
-
-def has_contact_form(page: str) -> bool:
-    if not page or "<form" not in page.lower() and not FORM_EMBED.search(page):
-        return False
-    if FORM_EMBED.search(page):
-        return True
-    for form in BeautifulSoup(page, "html.parser").find_all("form"):
-        if not form.find("textarea"):
-            continue                                # search, newsletter, login: no message box
-        about = " ".join([str(form.get("id", "")), " ".join(form.get("class") or []), str(form.get("action", "")),
-                          str(form.get("name", ""))])
-        if FORM_NOT_CONTACT.search(about) and not FORM_CONTACT.search(about):
-            continue
-        return True
-    return False
 
 
 def findings_for(pages: list[str], competitor_markers: tuple[str, ...] = ()) -> dict:
@@ -323,7 +405,8 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
     """Crawl one site. Never raises: failures come back as a status."""
     result = {"best": "", "found_on": "", "emails": [], "phones": [], "status": "", "findings": {}}
     session = requests.Session()
-    pages, all_emails, where, phones, htmls, form_url, captcha = [site], set(), {}, set(), [], "", False
+    pages, all_emails, where, phones, htmls = [site], set(), {}, set(), []
+    form_url, captcha, booking_url = "", "", ""
     give_up = time.monotonic() + SITE_DEADLINE
     try:
         for i, url in enumerate(pages):
@@ -344,8 +427,12 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
                 else:
                     continue
             htmls.append(page)
-            if not form_url and has_contact_form(page):
-                form_url, captcha = final, bool(FORM_CAPTCHA.search(page))
+            if not form_url and same_site(final, site):     # never a parent company's or platform's form
+                kind = form_kind(page)
+                if kind == "contact":
+                    form_url, captcha = final, captcha_on(page)
+                elif kind == "booking" and not booking_url:
+                    booking_url = final
             for e in emails_in(page):
                 all_emails.add(e)
                 where.setdefault(e, final)
@@ -358,6 +445,7 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
         if htmls:
             findings["contact_form"] = form_url
             findings["form_captcha"] = captcha
+            findings["booking_form"] = booking_url
         result.update(best=best, found_on=where.get(best, ""), emails=sorted(all_emails),
                       phones=sorted(phones), findings=findings,
                       status=STATUS_FOUND if best else (result["status"] or STATUS_NONE))

@@ -179,9 +179,9 @@
         <p>Contact form:
           {% set fa = web_attempt.findings|fromjson if web_attempt and web_attempt.findings != '{}' else {} %}
           {% if r.contact_form %}<a href="{{ r.contact_form }}" target="_blank" rel="noopener noreferrer"><b>on this page</b></a>
-            {% if fa.form_captcha %}<span class="pill warn">CAPTCHA</span>{% endif %}
+            {% if fa.form_captcha %}<span class="pill warn" title="{{ 'reCAPTCHA v3 or similar: nothing to tick, but a script sending it would be caught' if fa.form_captcha == 'invisible' else 'You tick it before sending' }}">CAPTCHA{{ ' (invisible)' if fa.form_captcha == 'invisible' }}</span>{% endif %}
             <span class="muted small">· a message sent through it lands in their inbox, not a spam folder</span>
-          {% elif r.contact_form == '' %}<span class="muted">none found</span>
+          {% elif r.contact_form == '' %}<span class="muted">none found</span>{% if fa.booking_form %} · <a href="{{ fa.booking_form }}" target="_blank" rel="noopener noreferrer">a table-booking form</a> <span class="muted small">(not for messages)</span>{% endif %}
           {% else %}<span class="muted">not checked yet (Jobs → Find emails on websites → “Only sites not yet checked for a contact form”)</span>{% endif %}
         </p>
       {% endif %}
