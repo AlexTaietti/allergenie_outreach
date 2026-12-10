@@ -49,6 +49,18 @@ falls back to http. Each site gets a status: `found`, `no email on site`,
 `blocked by robots.txt` or `site unreachable`. While on the site it records fit
 signals (allergen info, several sites, street trading, events/catering, buffet,
 retail-only, third-party kitchen, an existing allergen filter, closure notices).
+
+It also notes whether the site has a **contact form**, and on which page. A message
+sent through a contact form lands in their inbox rather than a spam folder. A form
+counts if it has a message box and isn't a search, newsletter, login, blog-comment,
+checkout or table-booking form. Forms drawn by JavaScript are recognised by their
+builder's markers (Contact Form 7, Gravity Forms, WPForms, Elementor, Squarespace,
+Wix, Weebly, Formspree, Typeform, Jotform, HubSpot, Google/Microsoft Forms, Tally).
+The result is stored on the lead (`contact_form`: the page, `''` for none, empty
+for not checked yet). It shows on the lead page, the review queue (“has a contact
+form” on email drafts, “open their contact form” on form messages), the Calls page,
+and in the leads filter **Contact form** (has one / none / not checked). Sites
+crawled before this existed haven't been checked: run with `--check-forms`.
 Social and ordering links (Facebook, Linktree, Deliveroo, Uber Eats, Just Eat,
 OpenTable, Etsy, Wix editor links, youtu.be…) are never crawled. Best leads go
 first. A website shared by several listings is crawled once. If 10 sites in a
@@ -68,6 +80,7 @@ recording them.
 | `--retry-failed` | off | Re-crawl sites that found nothing before |
 | `--all` | off | Also crawl leads that already have an email, to read website fit signals |
 | `--fill-phones` | off | Target rows with a website but no phone |
+| `--check-forms` | off | Instead: re-crawl tier A/B leads' sites not yet checked for a contact form, with or without an email (best first) |
 | `--test` | off | Dry run: print results, store nothing |
 
 ### `outreach scrape facebook`
@@ -223,7 +236,8 @@ Writes emails into the review queue. Sends nothing.
 | `--min-tier {A,B,C}` | B | Lowest tier |
 | `--city NAME` | — | Only this city |
 | `--followups` | — | Instead: the single follow-up for first emails sent 4+ days ago with no reply, bounce or opt-out (same thread, quoting the original) |
-| `--forms` | — | Instead: contact-form messages for good leads with no email (no subject or opt-out, ≤ 1,400 characters, link as plain text) |
+| `--forms` | — | Instead: contact-form messages for good leads with no email (no subject or opt-out, ≤ 1,400 characters, link as plain text). Sites with a known contact form go first; sites checked and found to have none are skipped |
+| `--with-email` | — | With `--forms`: leads that do have an email, not yet emailed, whose site has a contact form (a form message instead of an email, to avoid spam folders). Each business still gets one draft, so it won't also get an email |
 
 Each business gets one draft. Leads sharing a business email domain or a name
 are skipped once one has a draft.

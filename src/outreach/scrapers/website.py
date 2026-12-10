@@ -246,6 +246,34 @@ CLOSED = _F(r"permanently closed|we have (now )?closed|closed (our doors )?for g
             r"ceased trading|closing (our doors )?for the (last|final) time")
 
 
+# Contact forms. A form counts when it has a message box (<textarea>) and isn't a blog
+# comment, checkout or table-booking form; form builders that draw the form with
+# JavaScript are recognised by their markers in the page.
+FORM_EMBED = _F(r"\bwpcf7\b|gform_wrapper|wpforms-form|nf-form-cont|elementor-form\b|sqs-block-form|"
+                r"wsite-form|formspree\.io/f/|typeform\.com/to/|form\.jotform\.com|js\.hsforms\.net|"
+                r"docs\.google\.com/forms|forms\.gle/|tally\.so/(r|embed)/|forms\.office\.com|"
+                r"getform\.io/f/|wixui-form|data-testid=[\"']form-?(root|container)")
+FORM_NOT_CONTACT = _F(r"comment|search|checkout|cart|basket|login|log-in|sign-?in|newsletter|subscribe|"
+                      r"book|reserv|table|review")
+FORM_CONTACT = _F(r"contact|enquir|message|get.?in.?touch")
+
+
+def has_contact_form(page: str) -> bool:
+    if not page or "<form" not in page.lower() and not FORM_EMBED.search(page):
+        return False
+    if FORM_EMBED.search(page):
+        return True
+    for form in BeautifulSoup(page, "html.parser").find_all("form"):
+        if not form.find("textarea"):
+            continue                                # search, newsletter, login: no message box
+        about = " ".join([str(form.get("id", "")), " ".join(form.get("class") or []), str(form.get("action", "")),
+                          str(form.get("name", ""))])
+        if FORM_NOT_CONTACT.search(about) and not FORM_CONTACT.search(about):
+            continue
+        return True
+    return False
+
+
 def findings_for(pages: list[str], competitor_markers: tuple[str, ...] = ()) -> dict:
     """Fit signals from the HTML of every page visited on a site."""
     joined_html = "\n".join(pages)
@@ -282,7 +310,7 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
     """Crawl one site. Never raises: failures come back as a status."""
     result = {"best": "", "found_on": "", "emails": [], "phones": [], "status": "", "findings": {}}
     session = requests.Session()
-    pages, all_emails, where, phones, htmls = [site], set(), {}, set(), []
+    pages, all_emails, where, phones, htmls, form_url = [site], set(), {}, set(), [], ""
     give_up = time.monotonic() + SITE_DEADLINE
     try:
         for i, url in enumerate(pages):
@@ -303,6 +331,8 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
                 else:
                     continue
             htmls.append(page)
+            if not form_url and has_contact_form(page):
+                form_url = final
             for e in emails_in(page):
                 all_emails.add(e)
                 where.setdefault(e, final)
@@ -311,8 +341,11 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
                 pages.extend(contact_links(page, final, extra_pages))
             time.sleep(delay)
         best = best_email(all_emails, site)
+        findings = findings_for(htmls, competitor_markers) if htmls else {}
+        if htmls:
+            findings["contact_form"] = form_url
         result.update(best=best, found_on=where.get(best, ""), emails=sorted(all_emails),
-                      phones=sorted(phones), findings=findings_for(htmls, competitor_markers) if htmls else {},
+                      phones=sorted(phones), findings=findings,
                       status=STATUS_FOUND if best else (result["status"] or STATUS_NONE))
     except Stopped:
         raise
@@ -325,12 +358,15 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
 
 def select_targets(conn: sqlite3.Connection, *, city: str | None = None, retry_failed: bool = False,
                    fill_phones: bool = False, limit: int | None = None,
-                   include_with_email: bool = False) -> list[dict]:
-    """One entry per crawlable website (chains share one crawl)."""
+                   include_with_email: bool = False, check_forms: bool = False) -> list[dict]:
+    """One entry per crawlable website (chains share one crawl). `check_forms`: tier A/B
+    leads' sites not yet checked for a contact form, whether or not the lead has an email."""
     sql = ("SELECT id, name, website, email, phone FROM restaurants r "
            f"WHERE website != '' AND detail_scraped_at IS NOT NULL AND {db.QUALIFIES_SQL}")
     params: list = []
-    if fill_phones:
+    if check_forms:
+        sql += " AND contact_form IS NULL AND fit_tier IN ('A', 'B')"   # the leads worth a form message
+    elif fill_phones:
         sql += " AND phone = ''"
     elif not include_with_email:
         sql += " AND email = ''"
@@ -339,7 +375,7 @@ def select_targets(conn: sqlite3.Connection, *, city: str | None = None, retry_f
         params.append(city)
     rows = conn.execute(sql + " ORDER BY COALESCE(final_score, -99) DESC, id", params).fetchall()
 
-    if fill_phones:
+    if fill_phones or check_forms:
         skip: set[str] = set()
     elif retry_failed:
         skip = {r[0] for r in conn.execute("SELECT url_key FROM website_attempts WHERE emails != '[]'")}
@@ -378,6 +414,9 @@ def apply_result(conn: sqlite3.Connection, website: str, result: dict) -> int:
             if best and not row["email"]:
                 db.set_email(conn, row["id"], best, "website")
                 filled += 1
+            if "contact_form" in result["findings"]:
+                conn.execute("UPDATE restaurants SET contact_form = ? WHERE id = ?",
+                             (result["findings"]["contact_form"], row["id"]))
             if result["phones"] and not row["phone"]:
                 conn.execute("UPDATE restaurants SET phone = ?, updated_at = ? WHERE id = ?",
                              (result["phones"][0], db.now(), row["id"]))
@@ -387,13 +426,14 @@ def apply_result(conn: sqlite3.Connection, website: str, result: dict) -> int:
 def run(conn: sqlite3.Connection, *, limit: int | None = None, extra_pages: int = EXTRA_PAGES,
         delay: float = PAGE_DELAY, city: str | None = None, retry_failed: bool = False,
         test: bool = False, fill_phones: bool = False, workers: int = DEFAULT_WORKERS,
-        competitor_markers: tuple[str, ...] = (), include_with_email: bool = False) -> dict:
+        competitor_markers: tuple[str, ...] = (), include_with_email: bool = False,
+        check_forms: bool = False) -> dict:
     done = conn.execute("SELECT COUNT(*), SUM(best != '' OR emails != '[]') FROM website_attempts").fetchone()
     if done[0] and not test:
         log.info(f"{done[0]} websites crawled before ({done[1] or 0} with email). "
                  "Pass --retry-failed to re-check the empty ones.")
     targets = select_targets(conn, city=city, retry_failed=retry_failed, fill_phones=fill_phones,
-                             limit=limit, include_with_email=include_with_email)
+                             limit=limit, include_with_email=include_with_email, check_forms=check_forms)
     log.info("=" * 60)
     log.info("  Website email finder" + ("  [TEST MODE]" if test else "") + (f"  [city: {city}]" if city else ""))
     log.info(f"  Sites     : {len(targets)} to crawl (highest fit score first)")
@@ -434,12 +474,13 @@ def run(conn: sqlite3.Connection, *, limit: int | None = None, extra_pages: int 
             return
         record_unreachable()
         checked += 1
+        form = "  ☐ contact form" if result["findings"].get("contact_form") else ""
         if result["best"]:
             with_email += 1
             extra = f"  (+{len(result['emails']) - 1} more)" if len(result["emails"]) > 1 else ""
-            log.info(f"{label}  ✉ {result['best']}{extra}")
+            log.info(f"{label}  ✉ {result['best']}{extra}{form}")
         else:
-            log.info(f"{label}  – {result['status']}")
+            log.info(f"{label}  – {result['status']}{form}")
         if test:
             print("\t".join([target["name"], target["site"], result["status"], result["best"] or "-",
                              "; ".join(result["emails"]) or "-", json.dumps(result["findings"])]))

@@ -30,7 +30,7 @@ def csrf(client):
 
 @pytest.mark.parametrize("url", [
     "/", "/restaurants", "/restaurants?stage=all&sort=id", "/restaurants?state=email_found&tier=A",
-    "/restaurants?state=disqualified&reason=accommodation", "/restaurants?flag=PECR", "/restaurants/1", "/restaurants/3",
+    "/restaurants?state=disqualified&reason=accommodation", "/restaurants?flag=PECR", "/restaurants?form=has", "/restaurants?form=unchecked", "/restaurants/1", "/restaurants/3",
     "/review", "/review?status=approved&kind=form", "/emails", "/emails?status=unsubscribed", "/jobs",
     "/cities.json?q=Lo", "/restaurants/export.csv?tier=A",
 ])
@@ -202,3 +202,13 @@ def test_jobs_page_tabs(conn, settings):
     assert "60 results" in history and "Page 1 of 2" in history
     only = client.get("/jobs?tab=history&kind=inbox&status=succeeded").get_data(as_text=True)
     assert "30 results" in only and "outreach qualify" not in only
+
+
+def test_contact_form_shows_on_lead_and_filter(client, conn):
+    conn.execute("UPDATE restaurants SET contact_form = 'https://littlethai.co.uk/contact' WHERE id = 1")
+    conn.execute("UPDATE restaurants SET contact_form = '', website = 'https://grandhotel.co.uk' WHERE id = 3")
+    conn.commit()
+    assert 'href="https://littlethai.co.uk/contact"' in client.get("/restaurants/1").get_data(as_text=True)
+    assert "none found" in client.get("/restaurants/3").get_data(as_text=True)
+    listed = client.get("/restaurants?form=has&stage=all").get_data(as_text=True)
+    assert "Little Thai" in listed and "Rose Cottage" not in listed

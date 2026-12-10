@@ -112,13 +112,17 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
                     help="Find restaurants added since the last discovery"), NO_RESCORE]),
     JobKind("websites", "Find emails on websites", ["scrape", "websites"],
             "Homepage + up to 3 contact/about pages per site; respects robots.txt. Also reads fit signals "
-            "(allergen info, several sites, events, buffets, competitor tools). Best leads first.",
+            "(allergen info, several sites, events, buffets, competitor tools) and whether the site has a "
+            "contact form. Best leads first.",
             [LIMIT, CITY,
              Option("workers", "Parallel sites", "int", default=8),
              Option("extra_pages", "Contact pages per site", "int", default=3),
              Option("retry_failed", "Retry sites that found nothing", "bool"),
              Option("include_with_email", "Also leads that have an email (for fit signals)", "bool",
-                    flag="--all"), NO_RESCORE]),
+                    flag="--all"),
+             Option("check_forms", "Only sites not yet checked for a contact form", "bool",
+                    help="Re-crawls sites crawled before contact forms were detected, with or without an email"),
+             NO_RESCORE]),
     JobKind("facebook", "Scrape Facebook", ["scrape", "facebook"],
             "Emails from Facebook About pages. Opens a browser window on this machine. Logged out, Facebook "
             "shows a login wall after ~45–50 pages, so keep runs small.",
@@ -152,7 +156,9 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
              Option("min_tier", "Lowest tier", "choice", default="B", choices=("B", "A", "C")),
              CITY,
              Option("followups", "Follow-ups for emails sent 4+ days ago instead", "bool"),
-             Option("forms", "Contact-form messages (no email found) instead", "bool")]),
+             Option("forms", "Contact-form messages (no email found) instead", "bool"),
+             Option("with_email", "With contact forms: leads with an email too", "bool",
+                    help="Leads not yet emailed whose site has a contact form: a form message avoids spam folders")]),
     JobKind("send", "Send approved emails", ["send"],
             "Sends approved drafts only, one at a time, spread through working hours, up to the daily limit. "
             "Leave it running; Stop any time.",

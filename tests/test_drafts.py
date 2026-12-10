@@ -252,3 +252,23 @@ def test_variant_stats_by_close_and_subject(conn, settings):
     from outreach.web import create_app
     page = create_app(settings).test_client().get("/").get_data(as_text=True)
     assert "Close: offers a sample with their dishes" in page and "Subject: Allergen questions at" in page
+
+
+def test_form_leads_use_known_forms(conn, cfg):
+    from tests.conftest import add_restaurant, qualify_all
+    leads = {}
+    for n, (email, form) in enumerate([("", "https://a.co.uk/contact"), ("", None), ("", ""),
+                                        ("info@d.co.uk", "https://d.co.uk/contact"), ("info@e.co.uk", None)]):
+        pk = add_restaurant(conn, n, category="Thai Restaurant", website=f"https://{'abcde'[n]}.co.uk", email=email)
+        conn.execute("UPDATE restaurants SET contact_form = ? WHERE id = ?", (form, pk))
+        leads["abcde"[n]] = pk
+    conn.commit()
+    qualify_all(conn, cfg)
+    ids = lambda **k: [r["id"] for r in drafts.form_leads(conn, min_tier="C", **k)]  # noqa: E731
+    # No email: known forms first, unchecked sites next, sites without a form skipped.
+    assert ids() == [leads["a"], leads["b"]]
+    # With an email: only sites known to have a form, not yet emailed.
+    assert ids(with_email=True) == [leads["d"]]
+    with db.transaction(conn):
+        db.record_send(conn, "info@d.co.uk", True)
+    assert ids(with_email=True) == []

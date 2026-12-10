@@ -30,7 +30,7 @@ from typing import Iterable, Iterator
 
 from outreach import text
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Columns that come from Foodyas / enrichment and are shared with the CSV export.
 RESTAURANT_FIELDS = [
@@ -345,8 +345,14 @@ CREATE TABLE IF NOT EXISTS companies_house (
 );
 """
 
+# The page of the business's website with a contact form: NULL = not checked yet
+# (crawled before form detection, or never), '' = checked, none found.
+MIGRATION_V10 = """
+ALTER TABLE restaurants ADD COLUMN contact_form TEXT;
+"""
+
 MIGRATIONS = {2: MIGRATION_V2, 3: MIGRATION_V3, 4: MIGRATION_V4, 5: MIGRATION_V5, 6: MIGRATION_V6,
-              7: MIGRATION_V7, 8: MIGRATION_V8, 9: MIGRATION_V9}
+              7: MIGRATION_V7, 8: MIGRATION_V8, 9: MIGRATION_V9, 10: MIGRATION_V10}
 
 # A lead's place in the pipeline, derived from the data (never stored, so it can't
 # drift): new → scored → email_found → drafted → approved → sent → followed_up,

@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also crawl leads that already have an email (to read website fit signals)")
     s.add_argument("--fill-phones", action="store_true",
                    help="target rows with a website but no phone (instead of no email)")
+    s.add_argument("--check-forms", action="store_true",
+                   help="instead: re-crawl tier A/B sites not yet checked for a contact form (with or without email)")
     s.add_argument("--test", action="store_true", help="dry run: print results, store nothing")
     _no_rescore(s)
 
@@ -95,6 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--city", help="only restaurants in this city")
     s.add_argument("--forms", action="store_true",
                    help="contact-form messages for good leads whose website had no email")
+    s.add_argument("--with-email", action="store_true",
+                   help="with --forms: leads that have an email (not yet emailed) whose site has a contact form")
     s.add_argument("--followups", action="store_true",
                    help="the single follow-up for emails sent 4+ days ago with no reply")
 
@@ -232,7 +236,7 @@ def dispatch(args, settings, conn) -> int | None:
                         city=args.city, retry_failed=args.retry_failed, test=args.test,
                         fill_phones=args.fill_phones, workers=args.workers,
                         competitor_markers=cfg.qualify.competitor_markers,
-                        include_with_email=args.include_with_email)
+                        include_with_email=args.include_with_email, check_forms=args.check_forms)
         elif args.source == "facebook":
             from outreach.scrapers import facebook
             if args.activity:
@@ -280,7 +284,7 @@ def dispatch(args, settings, conn) -> int | None:
         if args.followups:
             drafts.run_followups(conn, cfg)
         elif args.forms:
-            drafts.run_forms(conn, cfg, limit=args.limit, min_tier=args.min_tier)
+            drafts.run_forms(conn, cfg, limit=args.limit, min_tier=args.min_tier, with_email=args.with_email)
         else:
             drafts.run(conn, cfg, limit=args.limit, min_tier=args.min_tier, city=args.city)
 

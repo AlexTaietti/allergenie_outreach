@@ -29,6 +29,7 @@
         </header>
         <p><a href="tel:{{ r.phone|replace(' ', '') }}"><b>{{ r.phone }}</b></a>
           {% if r.website %} · <a href="{{ r.website }}" target="_blank" rel="noopener noreferrer">website</a>{% endif %}
+          {% if r.contact_form %} · <a href="{{ r.contact_form }}" target="_blank" rel="noopener noreferrer">contact form</a>{% endif %}
           {% if r.address %} · <span class="muted small">{{ r.address }}</span>{% endif %}
           {% if r.attempts %} · <span class="muted small">tried {{ r.attempts }}×, last {{ r.last_called|when }}</span>{% endif %}</p>
         {% if r.next_action and r.last_outcome == 'call_back' %}<p class="muted small">{{ r.next_action }}</p>{% endif %}

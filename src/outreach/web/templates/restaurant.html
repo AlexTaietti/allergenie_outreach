@@ -173,6 +173,16 @@
           {% endfor %}
           </ul>
         {% endif %}
+      {% endif %}
+      {% if r.website %}
+        <p>Contact form:
+          {% if r.contact_form %}<a href="{{ r.contact_form }}" target="_blank" rel="noopener noreferrer"><b>on this page</b></a>
+            <span class="muted small">· a message sent through it lands in their inbox, not a spam folder</span>
+          {% elif r.contact_form == '' %}<span class="muted">none found</span>
+          {% else %}<span class="muted">not checked yet (Jobs → Find emails on websites → “Only sites not yet checked for a contact form”)</span>{% endif %}
+        </p>
+      {% endif %}
+      {% if web_attempt %}
       {% elif r.website %}<p class="muted">Not crawled yet.</p>
       {% else %}<p class="muted">No website.</p>{% endif %}
 

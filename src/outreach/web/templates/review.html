@@ -31,7 +31,8 @@
           <div class="muted small">
             #{{ d.id }} · {{ {'initial': 'first email', 'followup': 'follow-up', 'form': 'contact form'}[d.kind] }}
             {% if d.variant %}· {{ d.variant|replace('_', ' ') }}{% endif %}
-            {% if d.email and (d.status == 'sent' or d.kind != 'initial') %}· to <b>{{ d.email }}</b>{% elif d.email %}· address from {{ d.email_source or 'unknown source' }}{% elif d.kind == 'form' and d.website %}· <a href="{{ d.website }}" target="_blank" rel="noopener noreferrer">open their website</a>{% endif %}
+            {% if d.email and (d.status == 'sent' or d.kind != 'initial') %}· to <b>{{ d.email }}</b>{% elif d.email %}· address from {{ d.email_source or 'unknown source' }}{% elif d.kind == 'form' and d.contact_form %}· <a href="{{ d.contact_form }}" target="_blank" rel="noopener noreferrer">open their contact form</a>{% elif d.kind == 'form' and d.website %}· <a href="{{ d.website }}" target="_blank" rel="noopener noreferrer">open their website</a>{% endif %}
+            {% if d.kind != 'form' and d.contact_form and d.status != 'sent' %}· <a href="{{ d.contact_form }}" target="_blank" rel="noopener noreferrer" title="Their website has a contact form: a message sent through it avoids spam folders">has a contact form</a>{% endif %}
             {% if d.email and d.kind != 'form' %}{{ status_pill(d.verification or 'unverified') }}{% endif %}
             · {{ d.business_type|replace('_', ' ') }}
             {% if d.sent_at %}· sent {{ d.sent_at }} UTC{% endif %}

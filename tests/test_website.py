@@ -209,3 +209,53 @@ def test_stop_ends_crawls_in_progress_promptly(conn, monkeypatch):
     assert website.run(conn, workers=3, extra_pages=50, delay=0)["checked"] == 0
     assert time.monotonic() - t < 2                     # not 50 pages × 0.2 s per site
     assert conn.execute("SELECT COUNT(*) FROM website_attempts").fetchone()[0] == 0   # crawled again next run
+
+
+def test_contact_forms_are_told_from_other_forms():
+    assert website.has_contact_form('<form action="/send" class="contact"><input name="email">'
+                                    '<textarea name="message"></textarea></form>')
+    assert website.has_contact_form('<div class="wpcf7"><form></form></div>')          # Contact Form 7
+    assert website.has_contact_form('<div class="sqs-block form-block sqs-block-form"></div>')
+    assert website.has_contact_form('<iframe src="https://docs.google.com/forms/d/e/x/viewform"></iframe>')
+    assert not website.has_contact_form('<form role="search"><input name="q"></form>')  # no message box
+    assert not website.has_contact_form('<form class="newsletter"><input type="email"></form>')
+    assert not website.has_contact_form('<form id="commentform" action="/wp-comments-post.php">'
+                                        '<textarea name="comment"></textarea></form>')
+    assert not website.has_contact_form('<form class="booking-form"><textarea name="requests"></textarea></form>')
+    assert website.has_contact_form('<form class="booking-enquiry"><textarea></textarea></form>')
+    assert not website.has_contact_form("<p>Call us on 0113 000 0000</p>")
+
+
+def test_crawl_records_the_contact_form_page(monkeypatch):
+    website._stop.clear()      # an earlier run() leaves it set
+    pages = {"/": '<a href="/contact">Contact</a><form role="search"><input name="q"></form>',
+             "/contact": '<form method="post"><input name="email"><textarea name="msg"></textarea></form>'}
+    fetch, allowed = fake_site(pages)
+    monkeypatch.setattr(website, "fetch", fetch)
+    monkeypatch.setattr(website, "allowed", allowed)
+    r = website.crawl("https://venue.co.uk/", delay=0)
+    assert r["status"] == website.STATUS_NONE and r["findings"]["contact_form"] == "https://venue.co.uk/contact"
+    fetch, allowed = fake_site({"/": "Email info@venue.co.uk"})
+    monkeypatch.setattr(website, "fetch", fetch)
+    assert website.crawl("https://venue.co.uk/", delay=0)["findings"]["contact_form"] == ""
+
+
+def test_contact_form_is_stored_on_every_lead_and_older_crawls_can_be_checked(conn, monkeypatch):
+    a = add_restaurant(conn, 1, website="https://venue.co.uk", email="info@venue.co.uk")
+    b = add_restaurant(conn, 2, website="https://venue.co.uk/")
+    c = add_restaurant(conn, 3, website="https://other.co.uk")
+    add_restaurant(conn, 4, website="https://tier-c.co.uk")
+    conn.execute("UPDATE restaurants SET fit_tier = CASE id WHEN 4 THEN 'C' ELSE 'A' END")
+    with db.transaction(conn):
+        website.apply_result(conn, "https://other.co.uk", result(status="no email on site"))  # before forms
+    # Sites not yet checked for a form are crawled again, with or without an email.
+    assert [t["site"] for t in website.select_targets(conn, check_forms=True)] == ["https://venue.co.uk",
+                                                                                    "https://other.co.uk"]
+    found = dict(result("info@venue.co.uk"), findings={"allergen": "none", "contact_form": "https://venue.co.uk/contact"})
+    with db.transaction(conn):
+        website.apply_result(conn, "https://venue.co.uk", found)
+        website.apply_result(conn, "https://other.co.uk",
+                             dict(result(status="no email on site"), findings={"contact_form": ""}))
+    assert [db.get_restaurant(conn, pk)["contact_form"] for pk in (a, b, c)] == [
+        "https://venue.co.uk/contact", "https://venue.co.uk/contact", ""]
+    assert website.select_targets(conn, check_forms=True) == []

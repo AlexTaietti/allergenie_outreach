@@ -63,6 +63,7 @@ def restaurant_filters(args) -> tuple[str, list, dict]:
         "email": args.get("email") or "",
         "source": args.get("source") or "",
         "verification": args.get("verification") or "",
+        "form": args.get("form") or "",
         "flag": (args.get("flag") or "").strip(),
         "reason": (args.get("reason") or "").strip(),
     }
@@ -101,6 +102,12 @@ def restaurant_filters(args) -> tuple[str, list, dict]:
     elif f["verification"]:
         where.append("r.email IN (SELECT email FROM email_verifications WHERE status = ?)")
         params.append(f["verification"])
+    if f["form"] == "has":
+        where.append("r.contact_form != ''")
+    elif f["form"] == "none":
+        where.append("r.contact_form = ''")
+    elif f["form"] == "unchecked":
+        where.append("r.website != '' AND r.contact_form IS NULL")
     if f["flag"]:
         where.append("r.flags LIKE ?")
         params.append(f"%{f['flag']}%")
@@ -528,7 +535,7 @@ def create_app(settings: Settings | None = None) -> Flask:
         total = conn.execute(f"SELECT COUNT(*) FROM drafts d WHERE {' AND '.join(where)}", params).fetchone()[0]
         rows = conn.execute(f"""
             SELECT d.*, r.name, r.city, r.category, r.final_score, r.fit_tier, r.fit_reasons, r.business_type,
-                   r.website, r.email_source,
+                   r.website, r.email_source, r.contact_form,
                    (SELECT status FROM email_verifications v WHERE v.email = d.email) AS verification,
                    (SELECT detail FROM email_verifications v WHERE v.email = d.email) AS verification_detail,
                    EXISTS (SELECT 1 FROM email_sends s WHERE s.email = d.email AND s.outcome = 'bounced') AS bounced

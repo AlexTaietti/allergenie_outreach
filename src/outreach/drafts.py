@@ -512,14 +512,29 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, *, limit: int = 20, min_tier: 
     return len(leads)
 
 
-def run_forms(conn: sqlite3.Connection, cfg: AppConfig, *, limit: int = 20, min_tier: str = "B") -> int:
-    """Contact-form drafts for good leads whose website had no email."""
+def form_leads(conn: sqlite3.Connection, *, limit: int = 20, min_tier: str = "B",
+               with_email: bool = False) -> list[dict]:
+    """Good leads to message through their website's contact form, best first: ones
+    with no email (sites with a contact form first; a site checked and found to have
+    none is skipped), or with `with_email`, leads not yet emailed whose site has a
+    form (a form message lands in their inbox, not a spam folder)."""
     tiers = {"A": ("A",), "B": ("A", "B"), "C": ("A", "B", "C")}[min_tier]
-    leads = [dict(r) for r in conn.execute(
-        f"SELECT r.* FROM restaurants r WHERE r.email = '' AND r.website != '' AND {db.QUALIFIES_SQL} "
+    if with_email:
+        who = (f"r.email != '' AND r.contact_form != '' AND r.email NOT IN ({db.CONTACTED_EMAILS_SQL}) "
+               f"AND r.email NOT IN (SELECT email FROM suppressions)")
+    else:
+        who = "r.email = '' AND (r.contact_form IS NULL OR r.contact_form != '')"
+    return [dict(r) for r in conn.execute(
+        f"SELECT r.* FROM restaurants r WHERE {who} AND r.website != '' AND {db.QUALIFIES_SQL} "
         f"AND r.fit_tier IN ({','.join('?' * len(tiers))}) AND r.do_not_contact = 0 "
         "AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status != 'rejected') "
-        "ORDER BY r.final_score DESC LIMIT ?", (*tiers, limit))]
+        "ORDER BY r.contact_form IS NULL, r.final_score DESC, r.id LIMIT ?", (*tiers, limit))]
+
+
+def run_forms(conn: sqlite3.Connection, cfg: AppConfig, *, limit: int = 20, min_tier: str = "B",
+              with_email: bool = False) -> int:
+    """Contact-form drafts (see `form_leads`)."""
+    leads = form_leads(conn, limit=limit, min_tier=min_tier, with_email=with_email)
     with db.transaction(conn):
         for lead in leads:
             findings, sites = _context(conn, lead)
