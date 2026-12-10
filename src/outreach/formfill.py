@@ -49,6 +49,12 @@ RULES = [  # (field, label pattern), first match wins; labels are lowercased des
     ("message", _F(r"message|comment|enquiry|inquiry|question|details|how can we help")),
 ]
 CAPTCHA = _F(r"recaptcha|hcaptcha|turnstile|captcha")
+# Some sites load their CAPTCHA only once the form is used (Ajab Gajab, Dec 2026), so
+# the live page is checked again after filling and while waiting for the person.
+CAPTCHA_JS = r"""
+() => !!document.querySelector('.g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*="captcha"], ' +
+  'iframe[src*="turnstile"], [name="g-recaptcha-response"], [name="h-captcha-response"]')
+"""
 SUCCESS = _F(r"thank(s| you)|been (sent|received)|was (sent|received)|successfully|be in touch|get back to you|"
              r"message (sent|received)")
 
@@ -271,7 +277,10 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, draft_id: int, *, profile_dir,
                         log.info(f"  ✓ {what.replace('_', ' ')}")
                     except Exception:  # noqa: BLE001 — read-only or replaced by the page's script
                         p.left.append(f"{what.replace('_', ' ')} (couldn't fill it)")
-                captcha = CAPTCHA.search(found["html"]) or any(CAPTCHA.search(f.url) for f in page.frames)
+                before = _text(page)
+                frame.evaluate(WATCH_JS)             # watch for Send from now on
+                page.wait_for_timeout(1500)          # a CAPTCHA loaded by typing in the form
+                captcha = bool(CAPTCHA.search(found["html"])) or _captcha_now(page)
                 if captcha:
                     p.left.append("the CAPTCHA (“I'm not a robot”)")
                 for item in p.left:
@@ -280,11 +289,12 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, draft_id: int, *, profile_dir,
                     log.warning(f"  ⚠ {w}")
                 frame.evaluate(BANNER_JS, "Allergenie filled this in. Check it, do any tick boxes"
                                + (" and the CAPTCHA" if captcha else "") + ", then click Send yourself.")
-                frame.evaluate(WATCH_JS)
                 outcome = "filled"
                 log.info("Check the form in the browser window and click Send yourself. Nothing has been sent.")
-            before = _text(page)
-            outcome = _wait(conn, page, ctx, submitted, before, draft_id, wait_minutes, outcome)
+            if not found:
+                before = _text(page)
+            outcome = _wait(conn, page, ctx, submitted, before, draft_id, wait_minutes, outcome,
+                            captcha=bool(found) and captcha)
         except KeyboardInterrupt:
             log.info("Stopped.")
         finally:
@@ -302,8 +312,19 @@ def _text(page) -> str:
         return ""
 
 
-def _wait(conn, page, ctx, submitted, before, draft_id, wait_minutes, outcome) -> str:
-    """Until the window is closed: when Send is clicked and a new thank-you appears, record it."""
+def _captcha_now(page) -> bool:
+    for f in page.frames:
+        try:
+            if CAPTCHA.search(f.url) or f.evaluate(CAPTCHA_JS):
+                return True
+        except Exception:  # noqa: BLE001 — a frame that went away
+            continue
+    return False
+
+
+def _wait(conn, page, ctx, submitted, before, draft_id, wait_minutes, outcome, *, captcha: bool = True) -> str:
+    """Until the window is closed: say if a CAPTCHA turns up late; when Send is clicked
+    and a new thank-you appears, record it."""
     deadline = time.time() + wait_minutes * 60
     seen_before = set(m.group(0).lower() for m in SUCCESS.finditer(before))
     while time.time() < deadline:
@@ -313,6 +334,10 @@ def _wait(conn, page, ctx, submitted, before, draft_id, wait_minutes, outcome) -
             page.wait_for_timeout(1000)
         except Exception:  # noqa: BLE001 — the window was closed
             break
+        if not captcha and outcome != "sent" and _captcha_now(page):
+            captcha = True
+            log.info("  ☐ for you: a CAPTCHA has appeared now the form's been used: tick it before sending "
+                     "(if you already clicked Send, it may be waiting for it).")
         if not submitted or outcome == "sent":
             continue
         outcome = "submitted"

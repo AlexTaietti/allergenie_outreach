@@ -74,7 +74,9 @@ and in the leads filter **Contact form** (has one / none / not checked). Sites
 crawled before this existed haven't been checked: run with `--check-forms`.
 It also notes whether that form has a CAPTCHA (a pill on the lead page: "CAPTCHA" to
 tick before sending, or "CAPTCHA (invisible)" for reCAPTCHA v3 and the like; Shopify
-contact forms count, as Shopify adds hCaptcha when the form is sent), and whether
+contact forms count, as Shopify adds hCaptcha when the form is sent). No pill means no
+CAPTCHA in the page's HTML, not none: some only load once the form is used, and the
+fill-in button points those out when they appear. It also notes whether
 the site asks visitors not to send sales or marketing messages ("Please do not use
 this form for sales enquiries"): such leads get the flag "website asks for no sales
 messages" and are left out of `draft --forms`.
@@ -182,6 +184,8 @@ email, phone, company name, a subject and the message from `[sender]` and
 `[product]` in `config/outreach.toml`. It **never clicks Send**, and never touches
 tick boxes, drop-downs or CAPTCHAs: the job's log lists what's left for you
 ("☐ for you: required: How did you hear about us?", "☐ for you: the CAPTCHA").
+It checks the page for a CAPTCHA again after filling and while you're on it, since
+some only load once the form is used.
 Hidden fields are never filled: they're usually traps for spam bots. You check the
 form and click Send yourself; websites' spam filters are built to catch scripts that
 submit forms, and many drop a message they suspect while still showing "thanks".

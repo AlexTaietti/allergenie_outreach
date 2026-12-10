@@ -106,6 +106,19 @@ PAGE = """<!doctype html><html><body><h1>Contact us</h1>
 </script></body></html>"""
 
 
+LAZY_CAPTCHA = """<!doctype html><html><body><form class="contact">
+  <label>Email <input type="email" name="email"></label><label>Message <textarea name="message"></textarea></label>
+  <button type="submit">Send</button></form>
+<script>
+  // Like Ajab Gajab's: the CAPTCHA only loads a while after the form is first used.
+  document.querySelector('textarea').addEventListener('input', () => setTimeout(() => {
+    if (document.querySelector('.g-recaptcha')) return;
+    const c = document.createElement('div'); c.className = 'g-recaptcha';
+    document.querySelector('form').appendChild(c);
+  }, 2500), {once: true});
+</script></body></html>"""
+
+
 @pytest.fixture
 def form_site():
     got = []
@@ -117,7 +130,7 @@ def form_site():
             self.end_headers()
 
         def do_GET(self):
-            body = PAGE.encode()
+            body = (LAZY_CAPTCHA if self.path == "/lazy" else PAGE).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -128,13 +141,14 @@ def form_site():
             pass
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}/contact", got
+    yield f"http://127.0.0.1:{server.server_port}", got
     server.shutdown()
 
 
 def test_fill_in_a_real_form_and_record_the_send(conn, cfg, form_site, tmp_path):
     pytest.importorskip("playwright.sync_api")
     url, got = form_site
+    url += "/contact"
     pk = add_restaurant(conn, 1, category="Thai Restaurant", name="Little Thai", website="https://littlethai.co.uk")
     with db.transaction(conn):
         conn.execute("UPDATE restaurants SET contact_form = ? WHERE id = ?", (url, pk))
@@ -151,3 +165,23 @@ def test_fill_in_a_real_form_and_record_the_send(conn, cfg, form_site, tmp_path)
     body = conn.execute("SELECT body FROM drafts WHERE id = ?", (did,)).fetchone()[0]
     assert got == [{"name": cfg.sender.name, "email": cfg.sender.email, "honeypot": "", "message": body}]
     assert conn.execute("SELECT status FROM drafts WHERE id = ?", (did,)).fetchone()[0] == "sent"
+
+
+def test_a_captcha_that_loads_late_is_pointed_out(conn, cfg, form_site, tmp_path, caplog):
+    pytest.importorskip("playwright.sync_api")
+    url, _ = form_site
+    pk = add_restaurant(conn, 1, category="Thai Restaurant", name="Ajab Gajab", website="https://ajab.co.uk")
+    with db.transaction(conn):
+        conn.execute("UPDATE restaurants SET contact_form = ? WHERE id = ?", (url + "/lazy", pk))
+        lead = dict(db.get_restaurant(conn, pk))
+        did = drafts.save(conn, lead, drafts.compose_form(lead, cfg), cfg, kind="form", email="")
+    caplog.set_level("INFO", logger="outreach.formfill")
+    try:
+        outcome = formfill.run(conn, cfg, did, profile_dir=tmp_path / "profile", headless=True,
+                               executable_path=os.environ.get("OUTREACH_TEST_CHROMIUM"), wait_minutes=0.1)
+    except Exception as exc:  # noqa: BLE001 — no browser installed here
+        if "Executable doesn't exist" in str(exc) or "playwright install" in str(exc):
+            pytest.skip("no Chromium for Playwright")
+        raise
+    assert outcome == "filled"                                   # nobody clicked Send
+    assert "a CAPTCHA has appeared now the form's been used" in caplog.text

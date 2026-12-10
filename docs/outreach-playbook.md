@@ -76,6 +76,11 @@ Social activity (Facebook last post):
   - Be polite: respect robots.txt, use an honest User-Agent, wait 0.5 s between requests to a site, run about 8 workers, set a 12 s timeout, cap pages at 1.5 MB, and fall back to http if https fails.
   - Make it resumable: append results to a JSONL progress file and skip sites already done.
   - Write a status column: found, no email on site, blocked by robots.txt, or site unreachable.
+- **Contact forms (hand checks, December 2026).** A static crawl reads only a page's HTML, so it misjudges forms both ways. Check a sample by hand after each change to the rules.
+  - *First check, 12 sites flagged as having a form: 9 right.* The misses were a page whose only inputs were cookie-consent tick boxes, with Contact Form 7's script loaded on every page anyway (Smokin' Griddle); a hotel group's form reached through a redirect from the restaurant's own site (House of Ming); and a table-booking form next to a TripAdvisor review box (Tandoori Night Runcorn). Since then a form needs a message box *and* an email field, booking forms are recorded apart, and only forms on the business's own site count.
+  - *CAPTCHAs that only load once the form is used (Ajab Gajab).* The crawler can't see them, so "no CAPTCHA" from the crawler means "none in the page's HTML", not "none". The fill-in button checks the live page again after filling and while waiting, and says when one appears.
+  - *Pages flagged as having a form when they have none (The Olive Branch).* Cause not yet known, and it isn't known whether it was flagged before or after the first round of fixes. Re-check it after the next form check; if it's still flagged, save the page and add it to the tests.
+  - A form that's found isn't proof a message will arrive: many submit by JavaScript to an address you can't see.
 - **LESSON (this bug happened twice): key every result by a stable ID (a lead ID, website URL or Facebook URL), never by row position.** Re-sorting a file silently attached results to the wrong businesses, and a closed note ended up on an open restaurant.
 
 ## Email content rules
