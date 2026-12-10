@@ -13,6 +13,8 @@ plan_limits = { dishes = 500, menus = 30, sections_per_menu = 50, venues = 10 }
 name = "Alex Taietti"
 title = "Founder, Allergenie"
 email = "alex@allergenie.co.uk"
+# Only used by "Fill in their form", for contact forms that require a phone number.
+phone = ""
 
 [sending]
 # Warm-up: 5–10/day in weeks 1–2, 10–20/day in weeks 3–4 (if replies come in and

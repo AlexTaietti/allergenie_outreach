@@ -61,6 +61,10 @@ for not checked yet). It shows on the lead page, the review queue (“has a cont
 form” on email drafts, “open their contact form” on form messages), the Calls page,
 and in the leads filter **Contact form** (has one / none / not checked). Sites
 crawled before this existed haven't been checked: run with `--check-forms`.
+It also notes whether that form has a CAPTCHA (a pill on the lead page), and whether
+the site asks visitors not to send sales or marketing messages ("Please do not use
+this form for sales enquiries"): such leads get the flag "website asks for no sales
+messages" and are left out of `draft --forms`.
 Social and ordering links (Facebook, Linktree, Deliveroo, Uber Eats, Just Eat,
 OpenTable, Etsy, Wix editor links, youtu.be…) are never crawled. Best leads go
 first. A website shared by several listings is crawled once. If 10 sites in a
@@ -155,6 +159,26 @@ an ordinary address record (mail is still delivered there). An address that rece
 after all loses its `no_mx` result (it counts as unverified again) and goes back on the
 leads it was taken from, with their drafts back in review. A lead keeps its new address
 if that one has already been emailed, or if someone changed it by hand since.
+
+### `outreach fill-form DRAFT [--wait-minutes 30]`
+
+Web: the **Fill in their form** button on a contact-form message in the review queue
+(save your edits first). It opens the lead's contact-form page (or their homepage, if
+no form page is known) in a browser window on this machine and fills in your name,
+email, phone, company name, a subject and the message from `[sender]` and
+`[product]` in `config/outreach.toml`. It **never clicks Send**, and never touches
+tick boxes, drop-downs or CAPTCHAs: the job's log lists what's left for you
+("☐ for you: required: How did you hear about us?", "☐ for you: the CAPTCHA").
+Hidden fields are never filled: they're usually traps for spam bots. You check the
+form and click Send yourself; websites' spam filters are built to catch scripts that
+submit forms, and many drop a message they suspect while still showing "thanks".
+
+If the page then shows a new confirmation ("Thanks for your message"), the message
+is recorded as sent. If not, click **Mark sent via form**. The window stays open
+until you close it (or 30 minutes). The browser keeps its own profile in
+`data/form-browser`, so cookie banners you accept stay accepted. Set `phone` under
+`[sender]` if you want phone fields filled. Needs the `browser` extra
+(`pip install -e '.[browser]'` and `playwright install chromium`).
 
 ### `outreach companies-house [--limit N] [--city C] [--recheck]`
 

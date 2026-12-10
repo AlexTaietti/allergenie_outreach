@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 
 from outreach import db, segments, text
 from outreach.appconfig import AppConfig
-from outreach.qualify import FREE_FROM, FULLY_VEGAN, STREET_TRADER
+from outreach.qualify import FREE_FROM, FULLY_VEGAN, NO_SALES_FLAG, STREET_TRADER
 
 log = logging.getLogger("outreach.drafts")
 
@@ -528,7 +528,8 @@ def form_leads(conn: sqlite3.Connection, *, limit: int = 20, min_tier: str = "B"
         f"SELECT r.* FROM restaurants r WHERE {who} AND r.website != '' AND {db.QUALIFIES_SQL} "
         f"AND r.fit_tier IN ({','.join('?' * len(tiers))}) AND r.do_not_contact = 0 "
         "AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.restaurant_id = r.id AND d.status != 'rejected') "
-        "ORDER BY r.contact_form IS NULL, r.final_score DESC, r.id LIMIT ?", (*tiers, limit))]
+        "AND r.flags NOT LIKE ? "
+        "ORDER BY r.contact_form IS NULL, r.final_score DESC, r.id LIMIT ?", (*tiers, f"%{NO_SALES_FLAG}%", limit))]
 
 
 def run_forms(conn: sqlite3.Connection, cfg: AppConfig, *, limit: int = 20, min_tier: str = "B",

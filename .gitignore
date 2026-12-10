@@ -14,6 +14,7 @@ data/*.db-shm
 data/logs/
 data/.flask_secret
 data/restaurants_export.csv
+data/form-browser/
 
 # Legacy pipeline files (imported with `outreach import-legacy`)
 data/foodyas_uk_restaurants.csv

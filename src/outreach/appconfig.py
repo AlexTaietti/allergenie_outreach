@@ -25,6 +25,7 @@ class Sender:
     name: str = "Alex Taietti"
     title: str = "Founder, Allergenie"
     email: str = "alex@allergenie.co.uk"
+    phone: str = ""         # only used to fill in contact forms that require a phone number
 
 
 @dataclass(frozen=True)

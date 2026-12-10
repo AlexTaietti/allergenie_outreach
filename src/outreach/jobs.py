@@ -170,6 +170,10 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
             "Send a draft to yourself. Not recorded.",
             [Option("address", "To address", required=True),
              Option("draft", "Draft #", "int", help="default: newest")], positional="address"),
+    JobKind("fill-form", "Fill in their form", ["fill-form"],
+            "Opens a contact-form message's form in a browser window on this machine and fills it in. "
+            "You check it, tick any boxes or CAPTCHA, and click Send yourself.",
+            [Option("draft", "Draft #", "int", required=True)], positional="draft"),
     JobKind("inbox", "Check inbox", ["inbox"],
             "Read replies, bounces and opt-outs over IMAP (read-only). Opt-outs are suppressed immediately.",
             [Option("days", "Days back (first run)", "int", default=30), NO_RESCORE]),
@@ -177,7 +181,7 @@ JOB_KINDS: dict[str, JobKind] = {k.key: k for k in [
 
 # Kinds that must never run twice at once.
 EXCLUSIVE = {"send", "foodyas", "facebook", "websites", "verify", "replace-dead", "qualify", "draft", "inbox",
-             "companies-house"}
+             "companies-house", "fill-form"}
 
 
 class JobRunner:

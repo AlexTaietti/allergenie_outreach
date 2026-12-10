@@ -157,6 +157,7 @@
             {% for k, label in [('multi_site', 'Several sites'), ('street', 'Street trading'), ('events', 'Events / catering'), ('buffet', 'Buffet'), ('retail_only', 'Retail only'), ('third_party_kitchen', 'Third-party kitchen'), ('closed', 'Closure notice')] if f.get(k) %}
               <li>{{ label }}</li>{% endfor %}
             {% if f.competitor %}<li class="bad">Allergen filter already: “{{ f.competitor }}”</li>{% endif %}
+            {% if f.no_sales %}<li class="bad">Asks for no sales messages: “{{ f.no_sales }}”</li>{% endif %}
           </ul>
         {% endif %}
         {% if candidates %}
@@ -176,7 +177,9 @@
       {% endif %}
       {% if r.website %}
         <p>Contact form:
+          {% set fa = web_attempt.findings|fromjson if web_attempt and web_attempt.findings != '{}' else {} %}
           {% if r.contact_form %}<a href="{{ r.contact_form }}" target="_blank" rel="noopener noreferrer"><b>on this page</b></a>
+            {% if fa.form_captcha %}<span class="pill warn">CAPTCHA</span>{% endif %}
             <span class="muted small">· a message sent through it lands in their inbox, not a spam folder</span>
           {% elif r.contact_form == '' %}<span class="muted">none found</span>
           {% else %}<span class="muted">not checked yet (Jobs → Find emails on websites → “Only sites not yet checked for a contact form”)</span>{% endif %}

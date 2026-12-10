@@ -66,8 +66,12 @@
               <textarea name="body" id="body-{{ d.id }}" rows="22" spellcheck="true">{{ d.body }}</textarea></label>
             <div class="actions">
               {% if d.kind == 'form' %}
+                {% if d.status != 'sent' and (d.contact_form or d.website) %}
+                  <button type="submit" form="fill-{{ d.id }}" class="primary"
+                          title="Opens {{ 'their contact form' if d.contact_form else 'their website' }} in a browser window and fills it in. Save your edits first. You click Send.">Fill in their form</button>
+                {% endif %}
                 <button type="button" class="small" data-copy="body-{{ d.id }}">Copy message</button>
-                <button name="action" value="mark_sent" class="primary" data-confirm="Record that you sent this through their contact form?">Mark sent via form</button>
+                <button name="action" value="mark_sent" data-confirm="Record that you sent this through their contact form?">Mark sent via form</button>
               {% elif d.status == 'approved' %}
                 <button name="action" value="unapprove">Back to drafts</button>
               {% else %}
@@ -84,6 +88,11 @@
               {% endif %}
             </div>
           </form>
+          {% if d.kind == 'form' and d.status != 'sent' %}
+            <form method="post" action="{{ url_for('job_start') }}" id="fill-{{ d.id }}" hidden>
+              {{ csrf() }}<input type="hidden" name="kind" value="fill-form"><input type="hidden" name="draft" value="{{ d.id }}">
+            </form>
+          {% endif %}
         {% endif %}
       </article>
     {% else %}

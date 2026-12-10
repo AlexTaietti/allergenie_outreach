@@ -180,7 +180,7 @@ def test_clear_imported_sends_button(client, conn):
 def test_every_job_kind_has_a_form_on_the_jobs_page(settings):
     from outreach.jobs import JOB_KINDS
     page = create_app(settings).test_client().get("/jobs").get_data(as_text=True)
-    on_review_page = {"send", "send-test"}       # sending is started from the review queue
+    on_review_page = {"send", "send-test", "fill-form"}   # started from the review queue
     missing = [key for key in JOB_KINDS if key not in on_review_page and f'id="{key}"' not in page]
     assert missing == []
 
@@ -212,3 +212,14 @@ def test_contact_form_shows_on_lead_and_filter(client, conn):
     assert "none found" in client.get("/restaurants/3").get_data(as_text=True)
     listed = client.get("/restaurants?form=has&stage=all").get_data(as_text=True)
     assert "Little Thai" in listed and "Rose Cottage" not in listed
+
+
+def test_form_messages_have_a_fill_in_button(client, conn, cfg):
+    from outreach import drafts
+    with db.transaction(conn):
+        conn.execute("UPDATE restaurants SET contact_form = 'https://littlethai.co.uk/contact' WHERE id = 1")
+        lead = dict(db.get_restaurant(conn, 1))
+        did = drafts.save(conn, lead, drafts.compose_form(lead, cfg), cfg, kind="form", email="")
+    page = client.get("/review?kind=form").get_data(as_text=True)
+    assert f'form="fill-{did}"' in page and f'id="fill-{did}"' in page and 'value="fill-form"' in page
+    assert "open their contact form" in page

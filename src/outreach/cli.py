@@ -109,6 +109,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--status", action="store_true", help="print counts and exit")
     _no_rescore(s)
 
+    s = sub.add_parser("fill-form", help="open a contact-form message's form in a browser and fill it in "
+                                         "(you click Send)")
+    s.add_argument("draft", type=_positive_int, help="the contact-form draft's number")
+    s.add_argument("--wait-minutes", type=float, default=30, help="keep the window open this long (default 30)")
+
     s = sub.add_parser("companies-house",
                        help="look up tier A/B leads on Companies House: company type (PECR), status, directors")
     s.add_argument("--limit", type=int, default=100, help="leads this run (default 100)")
@@ -253,6 +258,11 @@ def dispatch(args, settings, conn) -> int | None:
                 print(f"  {status:10s} {n}")
         else:
             verify.run(conn, limit=args.limit, retry_errors=args.retry_errors)
+
+    elif cmd == "fill-form":
+        from outreach import formfill
+        formfill.run(conn, cfg, args.draft, profile_dir=settings.data_dir / "form-browser",
+                     wait_minutes=args.wait_minutes)
 
     elif cmd == "companies-house":
         from outreach import companies_house

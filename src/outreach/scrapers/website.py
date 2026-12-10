@@ -256,6 +256,17 @@ FORM_EMBED = _F(r"\bwpcf7\b|gform_wrapper|wpforms-form|nf-form-cont|elementor-fo
 FORM_NOT_CONTACT = _F(r"comment|search|checkout|cart|basket|login|log-in|sign-?in|newsletter|subscribe|"
                       r"book|reserv|table|review")
 FORM_CONTACT = _F(r"contact|enquir|message|get.?in.?touch")
+FORM_CAPTCHA = _F(r"g-recaptcha|recaptcha/api|grecaptcha|h-captcha|hcaptcha\.com|cf-turnstile|"
+                  r"challenges\.cloudflare\.com/turnstile|frc-captcha|friendlycaptcha")
+# The business asking visitors not to send sales or marketing messages.
+_KINDS = r"(?:sales|marketing|advertising|seo|cold|solicitations?|unsolicited)"
+_ASKS = r"(?:enquiries|inquiries|calls|emails|e-mails|messages|pitches|offers|requests|approaches)"
+NO_SALES = _F(
+    rf"(?:^|[.!?:]\s+|please\s+)(?:do not|don't) (?:use this (?:form|page|address) |contact us |email us |send (?:us )?)?"
+    rf"(?:for |with |regarding |about )?(?:any )?{_KINDS}[ -]{_ASKS}|"
+    rf"\bno {_KINDS} {_ASKS}(?:(?: or | and |, ){_ASKS})?,? please|\bplease,? no {_KINDS}\b|"
+    rf"\b(?:this form|this (?:email|inbox|address)) is not (?:to be used )?for (?:sales|marketing|advertising|solicitation)|"
+    rf"\bwe (?:do not|don't) (?:accept|respond to|reply to|welcome) (?:unsolicited|sales|marketing|cold)\b")
 
 
 def has_contact_form(page: str) -> bool:
@@ -290,6 +301,7 @@ def findings_for(pages: list[str], competitor_markers: tuple[str, ...] = ()) -> 
     else:
         allergen = "none"
     competitor = next((m for m in competitor_markers if m.lower() in lower), "")
+    no_sales = NO_SALES.search(page_text)
     return {
         "allergen": allergen,
         "multi_site": bool(MULTI_SITE.search(page_text)),
@@ -300,6 +312,7 @@ def findings_for(pages: list[str], competitor_markers: tuple[str, ...] = ()) -> 
         "third_party_kitchen": bool(THIRD_PARTY_KITCHEN.search(page_text)),
         "competitor": competitor,
         "closed": bool(CLOSED.search(page_text)),
+        "no_sales": no_sales.group(0).strip() if no_sales else "",
     }
 
 
@@ -310,7 +323,7 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
     """Crawl one site. Never raises: failures come back as a status."""
     result = {"best": "", "found_on": "", "emails": [], "phones": [], "status": "", "findings": {}}
     session = requests.Session()
-    pages, all_emails, where, phones, htmls, form_url = [site], set(), {}, set(), [], ""
+    pages, all_emails, where, phones, htmls, form_url, captcha = [site], set(), {}, set(), [], "", False
     give_up = time.monotonic() + SITE_DEADLINE
     try:
         for i, url in enumerate(pages):
@@ -332,7 +345,7 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
                     continue
             htmls.append(page)
             if not form_url and has_contact_form(page):
-                form_url = final
+                form_url, captcha = final, bool(FORM_CAPTCHA.search(page))
             for e in emails_in(page):
                 all_emails.add(e)
                 where.setdefault(e, final)
@@ -344,6 +357,7 @@ def crawl(site: str, competitor_markers: tuple[str, ...] = (), extra_pages: int 
         findings = findings_for(htmls, competitor_markers) if htmls else {}
         if htmls:
             findings["contact_form"] = form_url
+            findings["form_captcha"] = captcha
         result.update(best=best, found_on=where.get(best, ""), emails=sorted(all_emails),
                       phones=sorted(phones), findings=findings,
                       status=STATUS_FOUND if best else (result["status"] or STATUS_NONE))

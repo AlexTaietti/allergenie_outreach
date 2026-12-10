@@ -81,6 +81,8 @@ RETAIL_CATEGORY = _R(r"e-?commerce|online shop|online store|shopping (&|and) ret
 MUSIC_VENUE = _R(r"music venue|concert|live music|nightclub|night club|arts cent(re|er)|event venue|"
                  r"event space|venue hire")
 MENU_WORDS = _R(r"\bmenu\b|restaurant|\bcafe\b|café|dine|dining|takeaway|eat in|brunch|lunch|dinner|kitchen")
+# Flag for a website that asks for no sales or marketing messages (form_leads skips these).
+NO_SALES_FLAG = "website asks for no sales messages"
 CLOSED_TEXT = _R(r"permanently closed|we have (now )?closed|closed (our doors )?for good|ceased trading")
 
 FREE_FROM = _R(r"gluten[- ]?free|coeliac|celiac|dairy[- ]?free|free[- ]from|allergy[- ]friendly|allergens?\b|"
@@ -533,6 +535,8 @@ def run(conn: sqlite3.Connection, cfg: AppConfig, ids: list[int] | None = None) 
             flags.append("email domain doesn't match the business")
         if scored["social"] == "deleted":
             flags.append("Facebook page deleted or hidden — check manually")
+        if findings.get("no_sales"):
+            flags.append(f"{NO_SALES_FLAG}: “{findings['no_sales'][:80]}”")
         if r["sensitive_note"].strip():
             flags.append(f"sensitive: {r['sensitive_note'].strip()}")
         ch = companies.get(r["id"])
